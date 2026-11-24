@@ -2,8 +2,8 @@
 set -e
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK_DIR="/tmp/sakukelly-work"
-OUTPUT_DEB="${REPO_DIR}/sakukelly_6.5.2-1_all.deb"
+WORK_DIR="${TMPDIR:-/tmp}/sakukelly-work"
+OUTPUT_DEB="${REPO_DIR}/sakukelly_6.6.0-1_all.deb"
 
 echo "=== 1. Ejecutando Pruebas Automatizadas ==="
 python3 -m unittest discover -s "$REPO_DIR/tests" -p "test_*.py" -v
@@ -56,20 +56,21 @@ EOF
 INSTALLED_SIZE=$(du -sk "$WORK_DIR/usr" | awk '{print $1}')
 cat << EOF > "$WORK_DIR/DEBIAN/control"
 Package: sakukelly
-Version: 6.5.2-1
+Version: 6.6.0-1
 Section: sound
 Priority: optional
 Architecture: all
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Sakukelly Project <darwinsin822@users.noreply.github.com>
 Depends: python3, python3-pyqt6, python3-pyqt6.qtmultimedia, python3-dbus, ffmpeg
-Replaces: sakukelly (<= 6.5.2-1)
-Conflicts: sakukelly (<< 6.5.2-1)
+Replaces: sakukelly (<= 6.6.0-1)
+Conflicts: sakukelly (<< 6.6.0-1)
 Provides: sakukelly
-Description: Reproductor inteligente híbrido (local y streaming) con controles Poweramp, crossfade, DSP y letras estilo Apple Music.
+Description: Reproductor moderno MetroSpot con catalogo YouTube Music, gestor spotdl Risuko y letras offline.
  Sakukelly Music es un reproductor moderno escrito en Python 3 y PyQt6 con soporte
- de reproducción de archivos locales y streaming en directo desde YouTube, interfaz
- táctil de hardware estilo Poweramp con halo circular persistente, ecualizador DSP y letras sincronizadas.
+ de reproduccion local y streaming oficial desde YouTube Music, diseno oscuro MetroSpot
+ de alto contraste (#000000/#1ED760), gestor de descargas paralelo persistente con spotdl,
+ salto de silencios y tempo DSP, y traduccion de letras offline sincronizadas mediante Argos Translate.
 EOF
 
 # Generar firmas de integridad md5sums para dpkg

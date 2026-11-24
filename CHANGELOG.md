@@ -1,5 +1,33 @@
 # Changelog - Sakukelly Music
 
+## [6.6.0] - 2026-11-24 (MetroSpot & Risuko Edition)
+
+### 🚀 Nuevas Características Principales
+- **Rediseño Completo MetroSpot (M4)**:
+  - Estética oscura de alto contraste `#000000` con superficies `#121212`, acento verde vibrante `#1ED760` y bordes sutiles `#282828`.
+  - Eliminación total de efectos glassmorphism pesados para una experiencia fluida y reactiva.
+  - Símbolo musical y logotipo vectorial restilizado manteniendo el nombre y branding **Sakukelly** en toda la interfaz.
+- **Catálogo Oficial de YouTube Music (M1)**:
+  - Integración nativa con `ytmusicapi` para explorar canciones recomendadas, novedades, estados de ánimo y listas personales.
+  - Flujo de autenticación segura por cookies WebView almacenadas en archivo protegido `0600` (`~/.local/share/sakukelly/credentials.json`).
+  - Manejo integral de estados y errores: sesión caducada → diálogo de reconexión; sin red → caché SQLite local; HTTP 429 → pausa con aviso informativo.
+- **Gestor de Descargas Paralelo estilo Risuko (Fases 0–3)**:
+  - Motor desacoplado mediante binario `spotdl` y fallback `yt-dlp` vía `QProcess`.
+  - Cola persistente en base de datos SQLite con estados `queued`, `downloading`, `paused`, `completed`, `failed`.
+  - Concurrencia multihilo personalizable (de 1 a 5 descargas en paralelo, 3 por defecto).
+  - Menú contextual interactivo para pausar, reanudar o cancelar descargas activas.
+- **DSP: Salto de Silencios y Tempo Variable (M2)**:
+  - Detección y salto automático de silencios introductorios mediante análisis de audio con FFmpeg (`SkipSilenceProcessor`) y caché en disco.
+  - Control de tempo de reproducción en tiempo real (`0.5x` a `2.0x`) mediante `TempoPitchProcessor`, con ranura reservada en el pipeline para ajuste de tono (pitch) en v1.1.
+- **Traducción Offline de Letras con Argos Translate (M3)**:
+  - Motor de traducción local y privado (`ArgosLyricsTranslator`) con carga perezosa (lazy load) para no penalizar el arranque.
+  - Preservación exacta de las marcas de tiempo sincronizadas del formato `.lrc` para karaoke sin desfases.
+  - Modo bilingüe opcional y conmutador visual accesible desde el encabezado de letras.
+- **Infraestructura y Calidad (M6 + Fase 4)**:
+  - Suite completa de 32 pruebas unitarias deterministas en verde.
+  - Script de integración continua `scripts/ci.sh` con verificación de rutas y sintaxis.
+  - Empaquetador Debian actualizado `scripts/build_deb.sh` generando `sakukelly_6.6.0-1_all.deb`.
+
 ## [6.5.0-RC1] - 2026-08-15
 
 ### 🚀 Nuevas Características y Soporte Multiplataforma
