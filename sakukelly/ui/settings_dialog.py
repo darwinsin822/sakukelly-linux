@@ -175,6 +175,17 @@ class SettingsDialog(QDialog):
         rgscan=QPushButton("Analizar biblioteca"); rgscan.clicked.connect(self.start_rg_scan); rgrow.addWidget(rgscan)
         v.addLayout(rgrow)
 
+        self._hr(v)
+        v.addWidget(self.label("GESTOR DE DESCARGAS (RISUKO)"))
+        risuko_row = QHBoxLayout(); risuko_row.addWidget(QLabel("Descargas simultáneas en paralelo (1 a 5)"))
+        cur_conc = getattr(getattr(self.parent, "download_manager", None), "max_concurrent", 3)
+        self.concSlider = QSlider(Qt.Orientation.Horizontal); self.concSlider.setRange(1, 5); self.concSlider.setValue(cur_conc)
+        self.concSlider.valueChanged.connect(self.concurrent_downloads_changed)
+        risuko_row.addWidget(self.concSlider, 1)
+        self.concValue = QLabel(f"{cur_conc}"); self.concValue.setObjectName("value")
+        risuko_row.addWidget(self.concValue)
+        v.addLayout(risuko_row)
+
         v.addStretch()
         self.commit_eq()
         return page
@@ -326,6 +337,10 @@ class SettingsDialog(QDialog):
         if on and self.gapless.isChecked():self.gapless.setChecked(False)
     def crossfade_duration_changed(self,value):
         self.parent.crossfade_ms=int(value)*1000; self.crossfadeValue.setText(f"{value} s"); self.parent.save_settings()
+    def concurrent_downloads_changed(self, val):
+        self.concValue.setText(str(val))
+        if hasattr(self.parent, "download_manager"):
+            self.parent.download_manager.set_max_concurrent(val)
     def gapless_changed(self,on):
         self.parent.gapless=bool(on); self.parent.save_settings()
         if on and self.crossfade.isChecked():self.crossfade.setChecked(False)

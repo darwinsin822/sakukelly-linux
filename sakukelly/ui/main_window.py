@@ -55,6 +55,7 @@ from sakukelly.streaming.ytmusic_catalog import (
     YTMClient, YTMSessionExpiredError, YTMRateLimitError, YTMNetworkError
 )
 from sakukelly.streaming.ytm_auth import get_auth_status, save_cookies_auth, logout as ytm_logout
+from sakukelly.streaming.download_manager import RisukoDownloadManager
 
 
 class Win(QMainWindow):
@@ -65,6 +66,7 @@ class Win(QMainWindow):
         self.lastfm_service=LastFmService(self.net)
         self.lb_service=ListenBrainzService(self.net)
         self.ytm_client=YTMClient(db=self.d)
+        self.download_manager=RisukoDownloadManager(db=self.d, parent=self)
         # ---- Streaming: busqueda, resolucion de URL y descarga -------------
         # La orquestacion de QProcess/yt-dlp vive en sakukelly/streaming/;
         # aqui solo se conectan las senales a los slots que actualizan la UI.
@@ -699,6 +701,8 @@ class Win(QMainWindow):
 
         # ─── Tarjetas de servicios ───────────────────────────────
         SERVICES = [
+            ("spotdl (Gestor Risuko)", "Descarga directa a tu equipo con spotdl CLI · Cola concurrente persistente",
+             "spotdl://local",                 "⚡", "#1ED760"),
             ("SpotDown",    "Descarga playlists y álbumes completos · Sin registro · MP3 de alta calidad",
              "https://spotdown.org/es8",       "⬇", "#1DB954"),
             ("SoundLoaders","Descarga canciones, playlists y podcasts · Rápido · Sin límite diario",
@@ -786,6 +790,15 @@ class Win(QMainWindow):
 
     def _spotify_open_service(self, base_url, service_name):
         url = self.spotifyInput.text().strip() if hasattr(self,"spotifyInput") else ""
+        if base_url == "spotdl://local":
+            if not url:
+                self.statusBar().showMessage("Pega un enlace de Spotify primero", 3000)
+                return
+            title = Path(url).name or "Spotify Download"
+            self.download_manager.add_download(source_url=url, title=title, provider="spotdl")
+            self.statusBar().showMessage("Añadido a la cola de descargas Risuko (spotdl)", 4000)
+            self.nav("Descargas")
+            return
         import re, urllib.parse
         if url and re.search(r'open\.spotify\.com', url):
             # Pass the spotify link to the service if possible
@@ -1642,12 +1655,58 @@ class Win(QMainWindow):
             self.statusBar().showMessage("📡 Modo sin conexión: Mostrando datos de catálogo en caché.", 6000)
 
     def render_downloads(self):
-        self.list.clear();rows=self.d.downloads()
-        if not rows:
-            it=QListWidgetItem("No hay descargas disponibles sin conexión.");it.setFlags(Qt.ItemFlag.NoItemFlags);self.list.addItem(it);return
-        for i,title,artist,path,ts in rows:
-            it=QListWidgetItem(f"⇩  {title}\n    {artist}  •  Disponible sin conexión")
-            it.setData(Qt.ItemDataRole.UserRole,("download",i,path));self.list.addItem(it)
+        self.list.clear(); self.rows=[]; self.stream_rows=[]
+        self.heading.setText("Gestor de Descargas (Risuko)")
+
+        queue_items = self.download_manager.list_queue()
+        active_count = sum(1 for q in queue_items if q.get("status") == "downloading")
+        queued_count = sum(1 for q in queue_items if q.get("status") == "queued")
+        self.section.setText(f"Cola Risuko: {active_count} activas en paralelo (límite: {self.download_manager.max_concurrent}) · {queued_count} en espera")
+
+        if queue_items:
+            qh = QListWidgetItem("━━━ COLA ACTIVA DE DESCARGAS (ESTILO RISUKO) ━━━")
+            qh.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(qh)
+            for q in queue_items:
+                st = q.get("status", "queued")
+                prog = q.get("progress", 0)
+                speed = q.get("speed") or ""
+                eta = q.get("eta") or ""
+                title = q.get("title") or "Descarga"
+                artist = q.get("artist") or ""
+                prov = q.get("provider", "spotdl")
+
+                if st == "downloading":
+                    badge = f"⇩ [{prog}%]"
+                    extra = f" · {speed} (ETA: {eta})" if speed else ""
+                elif st == "queued":
+                    badge = "⏳ [En cola]"
+                    extra = ""
+                elif st == "paused":
+                    badge = "⏸ [Pausado]"
+                    extra = ""
+                elif st == "completed":
+                    badge = "✓ [Completado]"
+                    extra = ""
+                else:
+                    badge = "⚠️ [Fallo]"
+                    extra = f" ({q.get('error_message') or 'error'})"
+
+                it = QListWidgetItem(f"{badge}  {title} — {artist}{extra}\n    Proveedor: {prov} · Clic derecho para opciones")
+                it.setData(Qt.ItemDataRole.UserRole, ("queue_download", q["id"], st))
+                self.list.addItem(it)
+
+        rows = self.d.downloads()
+        if rows:
+            dh = QListWidgetItem("━━━ DISPONIBLE SIN CONEXIÓN (OFFLINE) ━━━")
+            dh.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(dh)
+            for i, title, artist, path, ts in rows:
+                it = QListWidgetItem(f"🎵  {title}\n    {artist}  •  {path}")
+                it.setData(Qt.ItemDataRole.UserRole, ("download", i, path))
+                self.list.addItem(it)
+
+        if not queue_items and not rows:
+            it = QListWidgetItem("No hay descargas activas ni canciones guardadas sin conexión.\nPuedes añadir canciones desde YouTube Music o Spotify.")
+            it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
 
     def render_queue(self):
         self.list.clear()
@@ -1995,6 +2054,23 @@ class Win(QMainWindow):
             elif x==down and idx<len(self.queue)-1:self.queue[idx+1],self.queue[idx]=self.queue[idx],self.queue[idx+1];self.render_queue()
             elif x==remove and 0<=idx<len(self.queue):
                 self.queue.pop(idx); self.render_queue(); self.statusBar().showMessage("Canción quitada de la cola",2000)
+            return
+        if isinstance(d, tuple) and d and d[0] == "queue_download":
+            item_id = d[1]; st = d[2]
+            m = QMenu(self)
+            act_pause = m.addAction("⏸ Pausar descarga") if st in ("downloading", "queued") else None
+            act_resume = m.addAction("▶ Reanudar descarga") if st in ("paused", "failed") else None
+            act_cancel = m.addAction("✖ Cancelar y eliminar de la cola")
+            x = m.exec(self.list.mapToGlobal(pos))
+            if act_pause and x == act_pause:
+                self.download_manager.pause_task(item_id)
+                self.render_downloads()
+            elif act_resume and x == act_resume:
+                self.download_manager.resume_task(item_id)
+                self.render_downloads()
+            elif x == act_cancel:
+                self.download_manager.cancel_task(item_id)
+                self.render_downloads()
             return
         is_stream=isinstance(d,tuple) and d and d[0]=="stream"
         p=self.selected() if not is_stream else None

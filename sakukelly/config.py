@@ -50,8 +50,25 @@ def get_ffmpeg_bin():
         return str(sys_ff)
     return shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 
+def get_spotdl_bin():
+    if IS_WINDOWS:
+        _bin_dir = Path(__file__).parent.parent / "bin"
+        _sp_exe = _bin_dir / "spotdl.exe"
+        return str(_sp_exe) if _sp_exe.exists() else (shutil.which("spotdl") or "spotdl")
+    user_sp = HOME / "bin" / "spotdl"
+    if user_sp.exists():
+        return str(user_sp)
+    pkg_sp = Path(__file__).parent / "bin" / "spotdl"
+    if pkg_sp.exists():
+        return str(pkg_sp)
+    sys_sp = Path("/usr/lib/sakukelly/bin/spotdl")
+    if sys_sp.exists():
+        return str(sys_sp)
+    return shutil.which("spotdl") or "spotdl"
+
 YTDLP = get_ytdlp_bin()
 FFMPEG = get_ffmpeg_bin()
+SPOTDL = get_spotdl_bin()
 EXT={".mp3",".flac",".wav",".ogg",".m4a",".aac",".opus",".wma",".ape",".mka"}
 SETTINGS_FILE = HOME/"settings.json"
 APP_ID = "sakukelly"
