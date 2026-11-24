@@ -1,0 +1,7 @@
+# Sakukelly Music v6.6.0 Dependencies
+# Pinned versions for MetroSpot Linux integration
+
+ytmusicapi>=1.8.0
+spotdl>=4.2.0
+argostranslate>=1.9.0
+mutagen>=1.47.0
