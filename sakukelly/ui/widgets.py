@@ -16,29 +16,32 @@ def hex_to_rgb(h):
     except Exception:return (124,92,255)
 
 
-def glass_shadow(widget,blur=44,dx=0,dy=14,alpha=140):
-    """Aplica una sombra suave real (no simulable en QSS) para dar sensación
-    de panel de cristal flotando sobre el fondo."""
+def glass_shadow(widget,blur=16,dx=0,dy=4,alpha=80):
+    """Aplica una sombra/borde limpio de alto contraste estilo Metro UI."""
     eff=QGraphicsDropShadowEffect(widget);eff.setBlurRadius(blur);eff.setOffset(dx,dy);eff.setColor(QColor(0,0,0,alpha))
     widget.setGraphicsEffect(eff)
 
 
 def mini_player_qss(t):
-    """Hoja de estilos Liquid Glass para el mini-player: es una ventana de
-    nivel superior aparte, así que no hereda el stylesheet de la ventana
-    principal y necesita la suya propia."""
-    ar,ag,ab=hex_to_rgb(t['accent']); a2r,a2g,a2b=hex_to_rgb(t['accent2'])
+    """Hoja de estilos Metro para el mini-player."""
+    accent = t.get('accent', '#1ED760')
+    accent2 = t.get('accent2', '#25f46e')
+    deep = t.get('deep', '#000000')
+    mid = t.get('mid', '#121212')
+    text = t.get('text', '#ffffff')
+    dim = t.get('dim', '#b3b3b3')
+    border = t.get('border', '#282828')
     return f"""
-    #miniPlayer{{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['mid']},stop:1 {t['deep']});color:{t['text']};font-family:'Inter','SF Pro Display','Segoe UI','Ubuntu','Noto Sans',sans-serif;font-size:13px}}
-    #miniPlayer QLabel{{color:{t['text']}}}
-    #miniPlayer QPushButton{{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,.12),stop:1 rgba(255,255,255,.04));border:1px solid rgba(255,255,255,.18);border-radius:15px;padding:6px 12px;color:{t['text']}}}
-    #miniPlayer QPushButton:hover{{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba({ar},{ag},{ab},.32),stop:1 rgba({a2r},{a2g},{a2b},.20))}}
-    #miniPlayer QSlider::groove:horizontal{{height:6px;background:rgba(255,255,255,.16);border-radius:3px}}
-    #miniPlayer QSlider::sub-page:horizontal{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {t['accent']},stop:1 {t['accent2']});border-radius:3px}}
-    #miniPlayer QSlider::handle:horizontal{{background:qradialgradient(cx:.35,cy:.35,radius:1,fx:.35,fy:.35,stop:0 #ffffff,stop:.5 {t['accent2']},stop:1 {t['accent']});width:14px;height:14px;margin:-4px 0;border-radius:7px;border:1px solid rgba(255,255,255,.6)}}
-    #miniPlayer QCheckBox{{color:{t['dim']};spacing:8px}}
-    #miniPlayer QCheckBox::indicator{{width:16px;height:16px;border-radius:5px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.22)}}
-    #miniPlayer QCheckBox::indicator:checked{{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {t['accent']},stop:1 {t['accent2']});border:1px solid rgba(255,255,255,.5)}}
+    #miniPlayer{{background:{deep};border:1px solid {border};color:{text};font-family:'Segoe UI','Inter','Ubuntu','Noto Sans',sans-serif;font-size:13px}}
+    #miniPlayer QLabel{{color:{text}}}
+    #miniPlayer QPushButton{{background:{mid};border:1px solid {border};border-radius:4px;padding:6px 14px;color:{text};font-weight:600}}
+    #miniPlayer QPushButton:hover{{background:#1e1e1e;border-color:{accent}}}
+    #miniPlayer QSlider::groove:horizontal{{height:4px;background:#282828;border-radius:2px}}
+    #miniPlayer QSlider::sub-page:horizontal{{background:{accent};border-radius:2px}}
+    #miniPlayer QSlider::handle:horizontal{{background:#ffffff;width:12px;height:12px;margin:-4px 0;border-radius:6px;border:1px solid {accent}}}
+    #miniPlayer QCheckBox{{color:{dim};spacing:8px}}
+    #miniPlayer QCheckBox::indicator{{width:16px;height:16px;border-radius:3px;background:{mid};border:1px solid {border}}}
+    #miniPlayer QCheckBox::indicator:checked{{background:{accent};border:1px solid {accent}}}
     """
 
 
@@ -54,11 +57,11 @@ class KaraokeLabel(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._progress = 0.0
         self._is_active = False
-        self._accent1 = "#00f2fe"
-        self._accent2 = "#4facfe"
-        self._dim_color = QColor(255, 255, 255, 100)
+        self._accent1 = "#1ED760"
+        self._accent2 = "#25f46e"
+        self._dim_color = QColor(255, 255, 255, 120)
 
-    def set_active_progress(self, is_active, progress=0.0, accent1="#00f2fe", accent2="#4facfe", dim_color="rgba(255,255,255,0.4)"):
+    def set_active_progress(self, is_active, progress=0.0, accent1="#1ED760", accent2="#25f46e", dim_color="rgba(255,255,255,0.4)"):
         changed = (self._is_active != is_active or abs(self._progress - progress) > 0.012)
         self._is_active = is_active
         self._progress = max(0.0, min(1.0, progress)) if is_active else 0.0

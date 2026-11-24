@@ -51,15 +51,20 @@ from sakukelly.core.queue import next_index, prev_index
 
 from sakukelly.ui.settings_dialog import SettingsDialog
 from sakukelly.ui.video_player import VideoPlayer
+from sakukelly.streaming.ytmusic_catalog import (
+    YTMClient, YTMSessionExpiredError, YTMRateLimitError, YTMNetworkError
+)
+from sakukelly.streaming.ytm_auth import get_auth_status, save_cookies_auth, logout as ytm_logout
 
 
 class Win(QMainWindow):
     def __init__(self):
         super().__init__(); self.d=DB(); self.rows=[]; self.i=-1; self.queue=[]; self.view="Inicio"; self.filter=None
-        self.shuffle=False; self.repeat=False; self.currentFolder=None; self.theme="noche"
+        self.shuffle=False; self.repeat=False; self.currentFolder=None; self.theme="metro"
         self.stream_rows=[]; self.stream_current=None; self.local_current=None; self.video_player=None; self.hybrid_process=None; self.hybrid_token=0; self.net=QNetworkAccessManager(self)
         self.lastfm_service=LastFmService(self.net)
         self.lb_service=ListenBrainzService(self.net)
+        self.ytm_client=YTMClient(db=self.d)
         # ---- Streaming: busqueda, resolucion de URL y descarga -------------
         # La orquestacion de QProcess/yt-dlp vive en sakukelly/streaming/;
         # aqui solo se conectan las senales a los slots que actualizan la UI.
@@ -105,7 +110,7 @@ class Win(QMainWindow):
         self.sidebarFrame=side
         glass_shadow(side,blur=46,dx=6,dy=0,alpha=110)
         lib=QLabel("TU BIBLIOTECA"); lib.setObjectName("eyebrow"); sv.addWidget(lib)
-        for icon,n in [("⌂","Inicio"),("◉","Streaming"),("🎵","Spotify"),("⇩","Offline"),("♥","Favoritos"),("♫","Canciones"),("▤","Carpetas"),("▣","Álbumes"),("♟","Artistas"),("≡","Géneros"),("◫","Playlists")]:
+        for icon,n in [("⌂","Inicio"),("⚡","YouTube Music"),("◉","Streaming"),("🎵","Spotify"),("⇩","Descargas"),("♥","Favoritos"),("♫","Canciones"),("▤","Carpetas"),("▣","Álbumes"),("♟","Artistas"),("≡","Géneros"),("◫","Playlists")]:
             b=QPushButton(f"{icon}   {n}"); b.setObjectName("nav"); b.clicked.connect(lambda _,x=n:self.nav(x)); sv.addWidget(b)
         sv.addStretch(1)
         add=QPushButton("＋ Añadir música"); add.setObjectName("primary"); add.clicked.connect(self.folder); sv.addWidget(add)
@@ -268,7 +273,69 @@ class Win(QMainWindow):
         except Exception:pass
 
     def apply_theme(self,name,save=True):
-        self.theme=name if name in THEMES else "noche"; t=THEMES[self.theme]
+        self.theme=name if name in THEMES else "metro"; t=THEMES[self.theme]
+        if self.theme == "metro":
+            self.setStyleSheet("""
+        QWidget#base{background:#000000;color:#ffffff;font-family:'Segoe UI','Inter','Ubuntu','Noto Sans',sans-serif;font-size:14px}
+        QWidget{color:#ffffff;selection-background-color:rgba(30,215,96,.45)}
+        QToolTip{background:#181818;color:#ffffff;border:1px solid #282828;border-radius:4px;padding:6px 10px;font-size:12px}
+        #topbar{background:#000000;border-bottom:1px solid #282828} #brand{font-size:19px;font-weight:800} #brandDot{color:#1ED760;font-size:22px}
+        #sidebar{background:#000000;border-right:1px solid #282828}
+        #topBrand{font-size:20px;font-weight:800;padding:4px 10px;letter-spacing:.3px;color:#ffffff} #eyebrow{color:#1ED760;font-size:11px;font-weight:800;letter-spacing:1.6px;margin:6px 8px}
+        #nav{text-align:left;background:transparent;border:none;border-radius:4px;padding:9px 14px;color:#b3b3b3;font-weight:600}
+        #nav:hover{background:#121212;border-left:3px solid #1ED760;color:#ffffff}
+        #search{background:#121212;border:1px solid #282828;border-radius:20px;padding:10px 18px;color:#ffffff}
+        #search:focus{border:1px solid #1ED760;background:#181818}
+        QLineEdit{background:#121212;border:1px solid #282828;border-radius:6px;padding:8px 12px;color:#ffffff}
+        QLineEdit:focus{border:1px solid #1ED760}
+        #avatar{background:#1ED760;border-radius:20px;font-weight:800;color:#000000}
+        #heading{font-size:26px;font-weight:800;letter-spacing:-.2px;color:#ffffff} #sectionTitle{font-size:19px;font-weight:800;letter-spacing:-.1px;color:#ffffff}
+        #hero{background:#121212;border:1px solid #282828;border-radius:8px}
+        #heroText{font-size:15px;font-weight:600;color:#ffffff}
+        QPushButton{background:#181818;border:1px solid #282828;border-radius:6px;padding:8px 14px;color:#ffffff;font-weight:600}
+        QPushButton:hover{background:#222222;border-color:#1ED760} QPushButton:pressed{background:#101010} QPushButton:disabled{color:#666666;background:#121212}
+        #primary{background:#1ED760;color:#000000;font-weight:800;border:1px solid #1ED760} #primary:hover{background:#25f46e}
+        #circle{min-width:38px;min-height:38px;border-radius:19px;padding:0}
+        #cards{background:transparent;border:0;outline:0}
+        #cards::item{background:#121212;border:1px solid #282828;border-radius:6px;padding:12px;color:#ffffff}
+        #cards::item:hover{background:#181818;border-color:#1ED760}
+        #cards::item:selected{background:#1e1e1e;border-color:#1ED760}
+        QListWidget#list{background:transparent;border:0;outline:0}
+        QListWidget#list::item{background:transparent;border-bottom:1px solid #1a1a1a;padding:8px 10px;border-radius:4px;color:#ffffff}
+        QListWidget#list::item:hover{background:#121212;color:#ffffff}
+        QListWidget#list::item:selected{background:#181818;border-left:3px solid #1ED760;color:#ffffff}
+        #player{background:#121212;border-top:1px solid #282828}
+        #playerTitle{font-size:15px;font-weight:800;color:#ffffff}
+        #playerArtist{font-size:13px;color:#b3b3b3}
+        #playerTime{font-size:11px;color:#888888;font-variant-numeric:tabular-nums}
+        #player QPushButton#playerToggleBtn{min-width:36px;min-height:36px;max-width:36px;max-height:36px;border-radius:18px;padding:0;background:#181818;border:1px solid #282828}
+        #player QPushButton#playerToggleBtn:hover{background:#222222;border-color:#1ED760}
+        #player QPushButton#playerToggleBtn:checked{background:rgba(30,215,96,.25);border:1px solid #1ED760}
+        #player QPushButton#play,#play{background:transparent;border:none;min-width:64px;min-height:64px;max-width:64px;max-height:64px;padding:0;margin:0}
+        QSlider::groove:horizontal{height:4px;background:#282828;border-radius:2px}
+        QSlider::sub-page:horizontal{background:#1ED760;border-radius:2px}
+        QSlider::handle:horizontal{background:#ffffff;width:12px;height:12px;margin:-4px 0;border-radius:6px}
+        QSlider::handle:horizontal:hover{background:#1ED760;width:14px;height:14px;margin:-5px 0;border-radius:7px}
+        QSlider::groove:vertical{width:4px;background:#282828;border-radius:2px}
+        QSlider::add-page:vertical{background:#1ED760;border-radius:2px} QSlider::sub-page:vertical{background:#282828;border-radius:2px}
+        QSlider::handle:vertical{background:#ffffff;width:12px;height:12px;margin:0 -4px;border-radius:6px}
+        QCheckBox{color:#ffffff;spacing:8px} QCheckBox::indicator{width:16px;height:16px;border-radius:3px;background:#181818;border:1px solid #282828}
+        QCheckBox::indicator:hover{border-color:#1ED760} QCheckBox::indicator:checked{background:#1ED760;border:1px solid #1ED760}
+        QDialog{background:#121212;color:#ffffff;border:1px solid #282828}
+        QMenu{background:#181818;color:#ffffff;border:1px solid #282828;border-radius:6px;padding:4px} QMenu::item{padding:8px 14px;border-radius:4px}
+        QMenu::item:selected{background:#1ED760;color:#000000} QMenu::separator{height:1px;background:#282828;margin:4px 0}
+        #dialogTitle{font-size:22px;font-weight:800;letter-spacing:-.2px;color:#ffffff}
+        QScrollBar:vertical{background:transparent;width:8px;margin:2px} QScrollBar::handle:vertical{background:#282828;border-radius:4px;min-height:24px} QScrollBar::handle:vertical:hover{background:#1ED760}
+        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0px;background:none;border:none} QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none}
+        QScrollBar:horizontal{background:transparent;height:8px;margin:2px} QScrollBar::handle:horizontal{background:#282828;border-radius:4px;min-width:24px} QScrollBar::handle:horizontal:hover{background:#1ED760}
+        QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0px;background:none;border:none} QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:none}
+        QStatusBar{background:#000000;color:#b3b3b3;border-top:1px solid #282828}
+        #lyricsPanel,#lyricsScroll,#lyricsScroll QWidget#lyricsInner{background:transparent;border:0}
+        QLabel#lyricLine{color:#888888;font-size:19px;font-weight:700;padding:3px 6px}
+        QLabel#lyricLine[current="true"]{color:#ffffff;font-size:27px;font-weight:800}
+            """)
+            self.update_playing_indicator()
+            return
         ar,ag,ab=hex_to_rgb(t['accent']); a2r,a2g,a2b=hex_to_rgb(t['accent2'])
         self.setStyleSheet(f"""
         QWidget#base{{background:qradialgradient(cx:.5,cy:-.05,radius:1.15,fx:.5,fy:-.05,stop:0 {t['mid']},stop:.55 {t['deep']},stop:1 {t['deep']});color:{t['text']};font-family:'Inter','SF Pro Display','Segoe UI Variable','Segoe UI',-apple-system,'Ubuntu','Cantarell','Noto Sans',sans-serif;font-size:14px}}
@@ -754,11 +821,14 @@ class Win(QMainWindow):
         self.stream_search_timer.stop()
         if n!="Carpetas": self.currentFolder=None
         self.search.blockSignals(True); self.search.clear(); self.search.blockSignals(False)
-        self.heading.setText("Para ti" if n=="Inicio" else ("YouTube · Streaming" if n=="Streaming" else ("Spotify · Descargador" if n=="Spotify" else n)))
+        self.heading.setText("Para ti" if n=="Inicio" else ("YouTube Music · Catálogo Oficial" if n in ("YouTube Music","Explorar YTM") else ("YouTube · Streaming" if n=="Streaming" else ("Spotify · Descargador" if n=="Spotify" else n))))
         self.hero.setVisible(n in ("Inicio","Canciones","Carpetas"))
         self.cards.setVisible(n in ("Inicio","Álbumes","Artistas","Géneros"))
         if hasattr(self,"spotifyPanel"):self.spotifyPanel.setVisible(n=="Spotify")
         self.populate_cards()
+        if n in ("YouTube Music", "Explorar YTM"):
+            self.cards.hide(); self.list.clear(); self.rows=[]; self.stream_rows=[]
+            self.render_ytmusic_view(); return
         if n=="Streaming":
             self.cards.hide(); self.list.clear(); self.rows=[]; self.stream_rows=[]
             self.section.setText("Busca canciones, artistas o álbumes")
@@ -1044,6 +1114,9 @@ class Win(QMainWindow):
         it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
 
     def play_stream(self,index):
+        if isinstance(index, dict):
+            self.play_stream_dict(index)
+            return
         if not (0<=index<len(self.stream_rows)):return
         self.play_stream_dict(self.stream_rows[index])
 
@@ -1413,6 +1486,26 @@ class Win(QMainWindow):
             return
         if isinstance(d,tuple) and d and d[0]=="deezer_search":
             self.search.setText(d[1]);self.search_youtube();return
+        if isinstance(d,tuple) and d and d[0]=="ytm_playlist":
+            pl_id = d[1]; pl_name = d[2]
+            self.heading.setText(f"YouTube Music · {pl_name}")
+            self.section.setText("Cargando pistas de la playlist…")
+            self.list.clear(); self.stream_rows = []
+            try:
+                tracks = self.ytm_client.get_playlist_items(pl_id)
+                self.section.setText(f"{len(tracks)} canciones")
+                for item in tracks:
+                    title = item.get("title", "")
+                    artist = item.get("artist", "")
+                    dur = item.get("duration", "")
+                    label = f"▶  {title} — {artist}" + (f"  [{dur}]" if dur else "")
+                    it = QListWidgetItem(label)
+                    it.setData(Qt.ItemDataRole.UserRole, ("stream", item))
+                    self.list.addItem(it)
+                    self.stream_rows.append(item)
+            except Exception as e:
+                self.statusBar().showMessage(f"Error al cargar playlist: {e}", 5000)
+            return
         if isinstance(d,tuple) and d and d[0]=="stream":
             self.play_stream(d[1]); return
         if isinstance(d,tuple) and d and d[0]=="queue_item":
@@ -1466,8 +1559,11 @@ class Win(QMainWindow):
             txt=it.text().replace("▮▮  REPRODUCIENDO   ","")
             active=False
             if isinstance(d,str) and self.local_current:active=(d==self.local_current.get("path"))
-            elif isinstance(d,tuple) and d and d[0]=="stream" and 0<=d[1]<len(self.stream_rows) and self.stream_current:
-                active=(self.stream_rows[d[1]].get("id")==self.stream_current.get("id"))
+            elif isinstance(d,tuple) and d and d[0]=="stream" and self.stream_current:
+                if isinstance(d[1], dict):
+                    active = (str(d[1].get("id")) == str(self.stream_current.get("id")))
+                elif isinstance(d[1], int) and 0<=d[1]<len(self.stream_rows):
+                    active=(str(self.stream_rows[d[1]].get("id"))==str(self.stream_current.get("id")))
             it.setText(("▮▮  REPRODUCIENDO   " if active else "")+txt)
             f=it.font();f.setBold(active);it.setFont(f)
             it.setBackground(self._now_playing_brush() if active else QColor(0,0,0,0))
@@ -1484,6 +1580,66 @@ class Win(QMainWindow):
         if len(ordered)==len(self.queue):
             self.queue=ordered
             QTimer.singleShot(0,self.render_queue)
+
+    def render_ytmusic_view(self):
+        self.list.clear(); self.rows=[]; self.stream_rows=[]
+        self.heading.setText("YouTube Music · Catálogo Oficial")
+        auth = get_auth_status()
+        if auth["authenticated"]:
+            self.section.setText(f"Sesión activa ({auth['type']}) · Biblioteca y recomendaciones")
+        else:
+            self.section.setText("Modo Público · Conéctate en Configuración ⚙ para acceder a tus playlists y Me gusta")
+
+        # 1. Si está autenticado, cargar playlists del usuario
+        if auth["authenticated"]:
+            try:
+                user_pls = self.ytm_client.get_user_playlists()
+                if user_pls:
+                    h = QListWidgetItem("━━━ TUS PLAYLISTS EN YOUTUBE MUSIC ━━━")
+                    h.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(h)
+                    for pl in user_pls[:10]:
+                        title = pl.get("title", "Playlist")
+                        count = pl.get("count", "")
+                        pl_id = pl.get("playlistId", "")
+                        it = QListWidgetItem(f"◫  {title}" + (f" ({count} canciones)" if count else ""))
+                        it.setData(Qt.ItemDataRole.UserRole, ("ytm_playlist", pl_id, title))
+                        self.list.addItem(it)
+            except YTMSessionExpiredError:
+                self.statusBar().showMessage("⚠️ Tu sesión de YouTube Music ha caducado. Vuelve a iniciar sesión en Configuración.", 8000)
+            except Exception:
+                pass
+
+        # 2. Cargar recomendaciones / feed principal
+        try:
+            feed = self.ytm_client.get_home(use_cache=True)
+            if not feed:
+                it = QListWidgetItem("No hay contenido disponible de YouTube Music en este momento.")
+                it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
+                return
+
+            for section in feed:
+                stitle = section.get("title", "Recomendados")
+                sh = QListWidgetItem(f"━━━ {stitle.upper()} ━━━")
+                sh.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(sh)
+                for item in section.get("contents", []):
+                    title = item.get("title", "Pista")
+                    artist = item.get("artist", "")
+                    dur = item.get("duration", "")
+                    label = f"▶  {title} — {artist}" + (f"  [{dur}]" if dur else "")
+                    it = QListWidgetItem(label)
+                    it.setData(Qt.ItemDataRole.UserRole, ("stream", item))
+                    self.list.addItem(it)
+                    self.stream_rows.append(item)
+        except YTMSessionExpiredError:
+            self.statusBar().showMessage("⚠️ Sesión de YouTube Music caducada. Por favor renueva tu login en Configuración.", 8000)
+            it = QListWidgetItem("⚠️ Tu sesión de YouTube Music ha caducado.\nVe a Configuración ⚙ -> Cuentas conectadas para renovar tus cookies.")
+            it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
+        except YTMRateLimitError:
+            self.statusBar().showMessage("⏳ Límite de peticiones de YouTube Music (HTTP 429). Esperando unos momentos...", 8000)
+            it = QListWidgetItem("⏳ Has alcanzado el límite de peticiones de YouTube Music (HTTP 429). Espera un momento.")
+            it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
+        except YTMNetworkError:
+            self.statusBar().showMessage("📡 Modo sin conexión: Mostrando datos de catálogo en caché.", 6000)
 
     def render_downloads(self):
         self.list.clear();rows=self.d.downloads()

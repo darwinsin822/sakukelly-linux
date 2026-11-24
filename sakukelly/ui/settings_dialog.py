@@ -18,6 +18,8 @@ try:
 except Exception:
     DBUS_AVAILABLE = False
 
+from sakukelly.streaming.ytm_auth import save_cookies_auth, get_auth_status, logout as ytm_logout
+
 
 SPOTIFY_GREEN = "#1db954"
 SPOTIFY_GREEN_HOVER = "#1ed760"
@@ -183,8 +185,8 @@ class SettingsDialog(QDialog):
 
         v.addWidget(self.label("TEMAS DE COLOR"))
         themes=QHBoxLayout()
-        theme_colors={"noche":"#7c5cff","sunset":"#ff6b6b","forest":"#3ddc97","mono":"#8a8a8a","candy":"#ff4fd8"}
-        for key,label in [("noche","Noche estrellada"),("sunset","Atardecer"),("forest","Bosque"),("mono","Monocromo"),("candy","Candy")]:
+        theme_colors={"metro":"#1ED760","noche":"#7c5cff","sunset":"#ff6b6b","forest":"#3ddc97","mono":"#8a8a8a","candy":"#ff4fd8"}
+        for key,label in [("metro","Metro OLED"),("noche","Noche estrellada"),("sunset","Atardecer"),("forest","Bosque"),("mono","Monocromo"),("candy","Candy")]:
             b=QPushButton(label); b.setObjectName("themeSwatch"); b.setMinimumHeight(64)
             b.setStyleSheet(f"QPushButton#themeSwatch{{background:{theme_colors[key]}}} QPushButton#themeSwatch:hover{{background:{theme_colors[key]}}}")
             b.clicked.connect(lambda _,k=key:self.parent.apply_theme(k)); themes.addWidget(b)
@@ -246,8 +248,36 @@ class SettingsDialog(QDialog):
 
     # ---- página: Cuentas conectadas ------------------------------------------
     def _page_accounts(self):
-        page,v=self._page("Cuentas conectadas","Escrobbleo e historial de escucha.")
+        page,v=self._page("Cuentas conectadas","YouTube Music, escrobbleo e historial de escucha.")
 
+        # ---- YOUTUBE MUSIC ----
+        v.addWidget(self.label("YOUTUBE MUSIC (CATÁLOGO OFICIAL Y BIBLIOTECA)"))
+        ytmStatus = get_auth_status()
+        self.ytmStatusLabel = QLabel(f"Estado: {ytmStatus['message']}")
+        self.ytmStatusLabel.setObjectName("hint")
+        v.addWidget(self.ytmStatusLabel)
+
+        self.ytmCookieInput = QLineEdit()
+        self.ytmCookieInput.setPlaceholderText("Pega tus cookies de music.youtube.com (cabecera 'Cookie:' completa)...")
+        self.ytmCookieInput.setEchoMode(QLineEdit.EchoMode.Password)
+        v.addWidget(self.ytmCookieInput)
+
+        ytmHelp = QLabel('<b>Vía Principal (Cookies):</b> Copia la cabecera Cookie desde DevTools (F12 en music.youtube.com). Se guarda en modo seguro 0600 en tu equipo local.')
+        ytmHelp.setWordWrap(True); ytmHelp.setObjectName("hint"); v.addWidget(ytmHelp)
+
+        ytmBtnRow = QHBoxLayout()
+        ytmLoginBtn = QPushButton("Guardar Cookies y Conectar")
+        ytmLoginBtn.setObjectName("primary")
+        ytmLoginBtn.clicked.connect(self._ytm_login_cookies)
+        ytmBtnRow.addWidget(ytmLoginBtn)
+
+        ytmLogoutBtn = QPushButton("Cerrar Sesión YTM")
+        ytmLogoutBtn.clicked.connect(self._ytm_logout)
+        ytmBtnRow.addWidget(ytmLogoutBtn)
+        ytmBtnRow.addStretch()
+        v.addLayout(ytmBtnRow)
+
+        self._hr(v)
         v.addWidget(self.label("LISTENBRAINZ"))
         lbRow=QHBoxLayout()
         self.lbBox=QCheckBox("Activar"); self.lbBox.setChecked(self.parent.lb_enabled); self.lbBox.toggled.connect(self.lb_toggled); lbRow.addWidget(self.lbBox)
@@ -354,3 +384,25 @@ class SettingsDialog(QDialog):
         vals=[sl.value() for sl in self.eq]
         ok,msg=self.parent.set_equalizer(vals)
         self.dspStatus.setText("DSP activo · ecualización aplicada en tiempo real" if ok else "DSP no activo · instala swh-plugins y asegúrate de tener pactl")
+
+    def _ytm_login_cookies(self):
+        cookie_text = self.ytmCookieInput.text().strip()
+        if not cookie_text:
+            self.ytmStatusLabel.setText("Estado: Por favor ingresa las cookies.")
+            return
+        ok, msg = save_cookies_auth(cookie_text)
+        if ok:
+            self.ytmCookieInput.clear()
+            self.ytmStatusLabel.setText("Estado: Conectado exitosamente con cookies.")
+            if hasattr(self.parent, "ytm_client"):
+                self.parent.ytm_client.reload_auth()
+            self.parent.statusBar().showMessage("Conexión con YouTube Music establecida", 5000)
+        else:
+            self.ytmStatusLabel.setText(f"Estado: {msg}")
+
+    def _ytm_logout(self):
+        ytm_logout()
+        if hasattr(self.parent, "ytm_client"):
+            self.parent.ytm_client.reload_auth()
+        self.ytmStatusLabel.setText("Estado: Sesión cerrada")
+        self.parent.statusBar().showMessage("Sesión de YouTube Music cerrada", 5000)

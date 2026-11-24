@@ -56,9 +56,39 @@ EXT={".mp3",".flac",".wav",".ogg",".m4a",".aac",".opus",".wma",".ape",".mka"}
 SETTINGS_FILE = HOME/"settings.json"
 APP_ID = "sakukelly"
 APP_NAME = "Sakukelly Music"
-APP_VERSION = "6.5.2"
+APP_VERSION = "6.6.0"
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 SINGLE_INSTANCE_KEY = "sakukelly-single-instance-v1"
+
+CREDENTIALS_FILE = HOME / "credentials.json"
+YTM_CACHE_DIR = HOME / "ytm_cache"
+YTM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+DOWNLOADS_DIR = HOME / "downloads"
+DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+def save_secure_json(path, data):
+    """Guarda un JSON con permisos estrictos 0600 (solo lectura/escritura del propietario)."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    temp_file = p.with_suffix(".tmp")
+    with open(temp_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    try:
+        os.chmod(temp_file, 0o600)
+    except Exception:
+        pass
+    temp_file.replace(p)
+
+def load_secure_json(path, default=None):
+    """Carga de forma segura un JSON local de credenciales o configuración."""
+    p = Path(path)
+    if not p.exists():
+        return default if default is not None else {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default if default is not None else {}
 
 COVER_CACHE=HOME/"covers"
 COVER_CACHE.mkdir(parents=True,exist_ok=True)
@@ -75,6 +105,7 @@ MPRIS_PLAYER_IFACE="org.mpris.MediaPlayer2.Player"
 
 
 THEMES = {
+ "metro":  {"deep":"#000000","mid":"#121212","surface":"#181818","border":"#282828","accent":"#1ED760","accent2":"#25f46e","text":"#ffffff","dim":"#b3b3b3"},
  "noche":  {"deep":"#0d1233","mid":"#1a2050","accent":"#7c5cff","accent2":"#33e0ff","text":"#f2f3fb","dim":"#a9adcf"},
  "sunset": {"deep":"#2b0f2e","mid":"#4a1942","accent":"#ff6b6b","accent2":"#ffb347","text":"#fff3f3","dim":"#d6afc9"},
  "forest": {"deep":"#0b1f19","mid":"#123329","accent":"#3ddc97","accent2":"#9be15d","text":"#effff8","dim":"#9fc8b8"},

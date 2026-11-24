@@ -1,6 +1,6 @@
 """Acceso a la base de datos SQLite de la biblioteca local, streaming,
 descargas, historial, estadísticas y cola de scrobbles."""
-import sqlite3, os, time
+import sqlite3, os, time, json
 from pathlib import Path
 try:
     from mutagen import File as MF
@@ -25,6 +25,28 @@ class DB:
   self.c.execute("CREATE TABLE IF NOT EXISTS stream_history(id INTEGER PRIMARY KEY AUTOINCREMENT,stream_id TEXT,played_at INTEGER)")
   self.c.execute("CREATE TABLE IF NOT EXISTS artist_mbid(artist TEXT PRIMARY KEY,mbid TEXT,resolved_at INTEGER DEFAULT 0)")
   self.c.execute("""CREATE TABLE IF NOT EXISTS scrobble_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,service TEXT,artist TEXT,title TEXT,album TEXT,duration_s INTEGER,listened_at INTEGER,attempts INTEGER DEFAULT 0)""")
+  self.c.execute("CREATE TABLE IF NOT EXISTS ytm_cache(key TEXT PRIMARY KEY,data TEXT,updated_at INTEGER)")
+  self.c.execute("""CREATE TABLE IF NOT EXISTS download_queue(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_url TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT,
+    album TEXT,
+    cover_url TEXT,
+    target_folder TEXT NOT NULL,
+    file_path TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress INTEGER DEFAULT 0,
+    speed TEXT,
+    eta TEXT,
+    error_message TEXT,
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER
+  )""")
+  self.c.execute("CREATE INDEX IF NOT EXISTS idx_download_status ON download_queue(status)")
+  # Reset any downloads interrupted while in progress back to queued
+  self.c.execute("UPDATE download_queue SET status='queued' WHERE status='downloading'")
   for stmt in ("ALTER TABLE songs ADD COLUMN mbid TEXT","ALTER TABLE songs ADD COLUMN loudness_lufs REAL"):
    try:self.c.execute(stmt)
    except Exception:pass  # la columna ya existe de una ejecución anterior
@@ -201,6 +223,85 @@ class DB:
   return rows
  def stats(self):
   return self.c.execute("SELECT COALESCE(SUM(plays),0),COALESCE(SUM(seconds),0) FROM playstats").fetchone(),self.c.execute("SELECT path,plays FROM playstats ORDER BY plays DESC LIMIT 10").fetchall()
+
+ # ---- Caché YouTube Music (ytm_cache) -----------------------------------
+ def ytm_get_cache(self, key, max_age_seconds=86400):
+  row = self.c.execute("SELECT data, updated_at FROM ytm_cache WHERE key=?", (str(key),)).fetchone()
+  if not row:
+   return None
+  data_str, updated_at = row
+  if max_age_seconds and (time.time() - updated_at > max_age_seconds):
+   return None
+  try:
+   return json.loads(data_str)
+  except Exception:
+   return None
+
+ def ytm_set_cache(self, key, data):
+  data_str = json.dumps(data, ensure_ascii=False)
+  now = int(time.time())
+  self.c.execute("""INSERT INTO ytm_cache(key, data, updated_at) VALUES(?,?,?)
+  ON CONFLICT(key) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
+  (str(key), data_str, now))
+  self.c.commit()
+
+ # ---- Cola Persistente de Descargas (download_queue estilo Risuko) -------
+ def queue_add_download(self, source_url, provider, title, artist="", album="", cover_url="", target_folder=""):
+  now = int(time.time())
+  cur = self.c.execute("""INSERT INTO download_queue(source_url, provider, title, artist, album, cover_url, target_folder, status, progress, created_at)
+  VALUES(?,?,?,?,?,?,?,'queued',0,?)""", (str(source_url), str(provider), str(title), str(artist or ""), str(album or ""), str(cover_url or ""), str(target_folder or ""), now))
+  self.c.commit()
+  return cur.lastrowid
+
+ def queue_list_downloads(self, status=None):
+  if status:
+   sql = "SELECT id, source_url, provider, title, artist, album, cover_url, target_folder, file_path, status, progress, speed, eta, error_message, created_at, completed_at FROM download_queue WHERE status=? ORDER BY id ASC"
+   rows = self.c.execute(sql, (status,)).fetchall()
+  else:
+   sql = "SELECT id, source_url, provider, title, artist, album, cover_url, target_folder, file_path, status, progress, speed, eta, error_message, created_at, completed_at FROM download_queue ORDER BY id DESC"
+   rows = self.c.execute(sql).fetchall()
+  keys = ["id", "source_url", "provider", "title", "artist", "album", "cover_url", "target_folder", "file_path", "status", "progress", "speed", "eta", "error_message", "created_at", "completed_at"]
+  return [dict(zip(keys, r)) for r in rows]
+
+ def queue_get_download(self, item_id):
+  row = self.c.execute("SELECT id, source_url, provider, title, artist, album, cover_url, target_folder, file_path, status, progress, speed, eta, error_message, created_at, completed_at FROM download_queue WHERE id=?", (int(item_id),)).fetchone()
+  if not row:
+   return None
+  keys = ["id", "source_url", "provider", "title", "artist", "album", "cover_url", "target_folder", "file_path", "status", "progress", "speed", "eta", "error_message", "created_at", "completed_at"]
+  return dict(zip(keys, row))
+
+ def queue_update_status(self, item_id, status, progress=None, speed=None, eta=None, error_message=None, file_path=None):
+  sets = ["status=?"]
+  vals = [str(status)]
+  if progress is not None:
+   sets.append("progress=?")
+   vals.append(int(progress))
+  if speed is not None:
+   sets.append("speed=?")
+   vals.append(str(speed))
+  if eta is not None:
+   sets.append("eta=?")
+   vals.append(str(eta))
+  if error_message is not None:
+   sets.append("error_message=?")
+   vals.append(str(error_message))
+  if file_path is not None:
+   sets.append("file_path=?")
+   vals.append(str(file_path))
+  if status == "completed":
+   sets.append("completed_at=?")
+   vals.append(int(time.time()))
+  vals.append(int(item_id))
+  self.c.execute(f"UPDATE download_queue SET {','.join(sets)} WHERE id=?", vals)
+  self.c.commit()
+
+ def queue_delete_download(self, item_id):
+  self.c.execute("DELETE FROM download_queue WHERE id=?", (int(item_id),))
+  self.c.commit()
+
+ def queue_clear_completed(self):
+  self.c.execute("DELETE FROM download_queue WHERE status='completed'")
+  self.c.commit()
 
 
 def folder_rows(db, folder):
