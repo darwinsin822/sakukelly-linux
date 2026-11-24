@@ -260,6 +260,15 @@ class SettingsDialog(QDialog):
         mbInfo.setWordWrap(True); mbInfo.setObjectName("hint"); v.addWidget(mbInfo)
         mbBtn=QPushButton("Buscar y revisar metadatos incompletos"); mbBtn.clicked.connect(self.parent.start_metadata_cleanup_scan); v.addWidget(mbBtn,0,Qt.AlignmentFlag.AlignLeft)
 
+        self._hr(v)
+        v.addWidget(self.label("LETRAS Y TRADUCCIÓN OFFLINE"))
+        lyInfo=QLabel("Traducción local y privada impulsada por Argos Translate. Preserva la sincronización matemática de cada verso en el karaoke.")
+        lyInfo.setWordWrap(True); lyInfo.setObjectName("hint"); v.addWidget(lyInfo)
+        self.translateBox=QCheckBox("Habilitar traducción offline de letras (Argos Translate)")
+        self.translateBox.setChecked(bool(getattr(self.parent, "translate_lyrics", False)))
+        self.translateBox.toggled.connect(self.translate_toggled)
+        v.addWidget(self.translateBox)
+
         v.addStretch()
         return page
 
@@ -400,6 +409,14 @@ class SettingsDialog(QDialog):
                 self.coversLabel.setText(f"{total-missing}/{total} canciones con carátula" if total else "Sin canciones en la biblioteca")
             except Exception:
                 self.coversLabel.setText("")
+    def translate_toggled(self, on):
+        self.parent.translate_lyrics = bool(on)
+        if hasattr(self.parent, "btnTranslateLyrics"):
+            self.parent.btnTranslateLyrics.setChecked(bool(on))
+        self.parent.save_settings()
+        if hasattr(self.parent, "load_lyrics_for_current"):
+            self.parent.load_lyrics_for_current()
+
     def mpris_toggled(self,on):
         self.parent.mpris_enabled=bool(on); self.parent.save_settings()
         if on and not getattr(self.parent,"_mpris_service",None):self.parent._setup_mpris()

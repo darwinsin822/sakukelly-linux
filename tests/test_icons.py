@@ -1,10 +1,18 @@
 import unittest
-from PyQt6.QtWidgets import QApplication
 import sys
 
+try:
+    from PyQt6.QtWidgets import QApplication
+    HAS_PYQT6 = True
+except ImportError:
+    HAS_PYQT6 = False
+
+@unittest.skipUnless(HAS_PYQT6, "PyQt6 not available in headless test environment")
 class TestIcons(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not HAS_PYQT6:
+            return
         cls.app = QApplication.instance() or QApplication(sys.argv)
 
     def test_icons_render(self):

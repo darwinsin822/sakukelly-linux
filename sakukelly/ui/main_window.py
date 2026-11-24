@@ -145,6 +145,16 @@ class Win(QMainWindow):
         lyricsHeader=QHBoxLayout()
         badge=QLabel("LETRAS · KARAOKE");badge.setObjectName("lyricsBadge");lyricsHeader.addWidget(badge)
         lyricsHeader.addStretch()
+
+        self.btnTranslateLyrics=QPushButton("🌐 Traducir (Argos)")
+        self.btnTranslateLyrics.setObjectName("btnTranslateLyrics")
+        self.btnTranslateLyrics.setCheckable(True)
+        self.btnTranslateLyrics.setChecked(bool(getattr(self, "translate_lyrics", False)))
+        self.btnTranslateLyrics.setToolTip("Traducir letras offline con Argos Translate")
+        self.btnTranslateLyrics.setStyleSheet("font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.08);")
+        self.btnTranslateLyrics.toggled.connect(self._toggle_lyrics_translation)
+        lyricsHeader.addWidget(self.btnTranslateLyrics)
+        lyricsHeader.addSpacing(10)
         
         self.lyrics_offset = getattr(self, "lyrics_offset", 0.0)
         offBox=QHBoxLayout();offBox.setSpacing(3)
@@ -237,6 +247,8 @@ class Win(QMainWindow):
             self.replaygain=data.get("replaygain",False)
             self.skip_silence=bool(data.get("skip_silence",False))
             self.playback_tempo=float(data.get("playback_tempo",1.0))
+            self.translate_lyrics=bool(data.get("translate_lyrics",False))
+            self.lyrics_target_lang=data.get("lyrics_target_lang","es")
             if hasattr(self, "skip_silence_processor"):
                 self.skip_silence_processor.enabled = self.skip_silence
             self.set_playback_tempo(self.playback_tempo)
@@ -245,7 +257,7 @@ class Win(QMainWindow):
             self.lastfm_key=data.get("lastfm_api_key",""); self.lastfm_secret=data.get("lastfm_api_secret",""); self.lastfm_session=data.get("lastfm_session_key",""); self.lastfm_enabled=data.get("lastfm_enabled",False)
         except Exception:
             self.theme="metro"; self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
-            self.replaygain=False; self.skip_silence=False; self.playback_tempo=1.0; self.mpris_enabled=True; self.tray_enabled=False
+            self.replaygain=False; self.skip_silence=False; self.playback_tempo=1.0; self.translate_lyrics=False; self.lyrics_target_lang="es"; self.mpris_enabled=True; self.tray_enabled=False
             self.lb_token="";self.lb_enabled=False;self.lastfm_key="";self.lastfm_secret="";self.lastfm_session="";self.lastfm_enabled=False
 
     def set_playback_tempo(self, rate):
@@ -265,6 +277,7 @@ class Win(QMainWindow):
                 except Exception:old={}
             old.update({"theme":self.theme,"eq":self.eq_values,"wallpaper":self.wallpaper,"crossfade":self.crossfade,"crossfade_ms":self.crossfade_ms,"gapless":self.gapless,
                 "replaygain":self.replaygain,"skip_silence":self.skip_silence_processor.enabled,"playback_tempo":self.tempo_pitch_processor.tempo,
+                "translate_lyrics":getattr(self,"translate_lyrics",False),"lyrics_target_lang":getattr(self,"lyrics_target_lang","es"),
                 "mpris_enabled":self.mpris_enabled,"tray_enabled":self.tray_enabled,
                 "listenbrainz_token":self.lb_token,"listenbrainz_enabled":self.lb_enabled,
                 "lastfm_api_key":self.lastfm_key,"lastfm_api_secret":self.lastfm_secret,"lastfm_session_key":self.lastfm_session,"lastfm_enabled":self.lastfm_enabled})
@@ -2590,6 +2603,13 @@ class Win(QMainWindow):
         self.save_settings()
         self._lyrics_current_idx=-1
 
+    def _toggle_lyrics_translation(self, enabled):
+        self.translate_lyrics = bool(enabled)
+        self.save_settings()
+        if hasattr(self, "load_lyrics_for_current"):
+            self.load_lyrics_for_current()
+
+
     def _fit_lyric_label(self,lb):
         """Fija el ancho máximo con la geometría YA asentada del panel y
         recalcula la altura según ese ancho. Se hace aquí (no al crear la
@@ -2941,7 +2961,18 @@ class Win(QMainWindow):
         if token!=self._lyrics_token:return
         self._clear_lyrics_layout();self.lyricsEmpty.hide();self.lyricsScroll.show()
         note=QLabel("Letra sin sincronización disponible");note.setObjectName("lyricsBadge");self.lyricsLayout.addWidget(note)
-        for line in text.splitlines():
+        display_text = text
+        if getattr(self, "translate_lyrics", False):
+            try:
+                from sakukelly.lyrics.translator import get_lyrics_translator
+                translator = get_lyrics_translator(to_code=getattr(self, "lyrics_target_lang", "es"))
+                if translator.is_available():
+                    display_text = translator.translate_lrc_text(text, bilingual=True)
+                else:
+                    self.statusBar().showMessage("Argos Translate no está disponible (instala argostranslate)", 4000)
+            except Exception as e:
+                logging.getLogger("sakukelly").warning(f"Error traduciendo letras plain: {e}")
+        for line in display_text.splitlines():
             line=line.strip()
             if not line:continue
             lbl=self._make_lyric_label(line)
@@ -2951,10 +2982,21 @@ class Win(QMainWindow):
     def _apply_lyrics(self,lines,synced,token):
         if token!=self._lyrics_token:return
         self._clear_lyrics_layout();self.lyricsEmpty.hide();self.lyricsScroll.show()
-        for _,text in lines:
+        display_lines = lines
+        if getattr(self, "translate_lyrics", False):
+            try:
+                from sakukelly.lyrics.translator import get_lyrics_translator
+                translator = get_lyrics_translator(to_code=getattr(self, "lyrics_target_lang", "es"))
+                if translator.is_available():
+                    display_lines = translator.translate_lrc_lines(lines, bilingual=True)
+                else:
+                    self.statusBar().showMessage("Argos Translate no está disponible (instala argostranslate)", 4000)
+            except Exception as e:
+                logging.getLogger("sakukelly").warning(f"Error traduciendo letras sync: {e}")
+        for _,text in display_lines:
             lbl=self._make_lyric_label(text)
             lbl.setProperty("current",False);self.lyricsLayout.addWidget(lbl);self._lyrics_labels.append(lbl)
-        self._lyrics_lines=lines;self._lyrics_synced=synced;self._lyrics_current_idx=-1
+        self._lyrics_lines=display_lines;self._lyrics_synced=synced;self._lyrics_current_idx=-1
         self._lyrics_scroll_idx=-2;self._lyr_tick=0
         QTimer.singleShot(0,self._fit_all_lyric_labels)
 
