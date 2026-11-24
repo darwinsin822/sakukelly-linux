@@ -33,7 +33,7 @@ from sakukelly.config import (EXT, SETTINGS_FILE, APP_NAME, APP_VERSION, APP_ICO
     GAPLESS_MS, REPLAYGAIN_TARGET_LUFS, MPRIS_ART_CACHE, MPRIS_BUS_NAME,
     MPRIS_PLAYER_IFACE, THEMES)
 from sakukelly.database.database import DB, folder_rows, child_folders
-from sakukelly.dsp.audio_backend import DSPBackend
+from sakukelly.dsp.audio_backend import DSPBackend, SkipSilenceProcessor, TempoPitchProcessor
 from sakukelly.metadata.artwork import (cover_pixmap, blurred_pixmap, embedded_or_folder_cover, artwork_for_rows,
     gradient_pixmap, generic_cover_pixmap, has_cached_cover, save_generic_cover_to_cache)
 from sakukelly.streaming.youtube import resolve_thumb
@@ -82,6 +82,8 @@ class Win(QMainWindow):
         self.youtube_downloader.failed.connect(lambda:self.statusBar().showMessage("La descarga no pudo completarse",7000))
         self.stream_search_timer=QTimer(self); self.stream_search_timer.setSingleShot(True); self.stream_search_timer.setInterval(380); self.stream_search_timer.timeout.connect(self.search_youtube)
         self.deezer_timer=QTimer(self);self.deezer_timer.setSingleShot(True);self.deezer_timer.setInterval(800);self.deezer_timer.timeout.connect(self.search_deezer)
+        self.skip_silence_processor = SkipSilenceProcessor(enabled=False)
+        self.tempo_pitch_processor = TempoPitchProcessor(default_tempo=1.0)
         self.load_settings()
         self.dsp=DSPBackend()
         self.setWindowTitle(APP_NAME); self.setWindowIcon(QIcon(APP_ICON)); self.resize(1450,880); self.setMinimumSize(900,560)
@@ -230,16 +232,31 @@ class Win(QMainWindow):
     def load_settings(self):
         try:
             data=json.loads(SETTINGS_FILE.read_text())
-            self.theme=data.get("theme","noche")
+            self.theme=data.get("theme","metro")
             self.eq_values=data.get("eq",[0,0,0,0,0,0,0,0]); self.wallpaper=data.get("wallpaper",""); self.crossfade=data.get("crossfade",True); self.crossfade_ms=int(data.get("crossfade_ms",4000)); self.gapless=data.get("gapless",False)
             self.replaygain=data.get("replaygain",False)
+            self.skip_silence=bool(data.get("skip_silence",False))
+            self.playback_tempo=float(data.get("playback_tempo",1.0))
+            if hasattr(self, "skip_silence_processor"):
+                self.skip_silence_processor.enabled = self.skip_silence
+            self.set_playback_tempo(self.playback_tempo)
             self.mpris_enabled=data.get("mpris_enabled",True); self.tray_enabled=data.get("tray_enabled",False)
             self.lb_token=data.get("listenbrainz_token",""); self.lb_enabled=data.get("listenbrainz_enabled",False)
             self.lastfm_key=data.get("lastfm_api_key",""); self.lastfm_secret=data.get("lastfm_api_secret",""); self.lastfm_session=data.get("lastfm_session_key",""); self.lastfm_enabled=data.get("lastfm_enabled",False)
         except Exception:
-            self.theme="noche"; self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
-            self.replaygain=False; self.mpris_enabled=True; self.tray_enabled=False
+            self.theme="metro"; self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
+            self.replaygain=False; self.skip_silence=False; self.playback_tempo=1.0; self.mpris_enabled=True; self.tray_enabled=False
             self.lb_token="";self.lb_enabled=False;self.lastfm_key="";self.lastfm_secret="";self.lastfm_session="";self.lastfm_enabled=False
+
+    def set_playback_tempo(self, rate):
+        actual = self.tempo_pitch_processor.set_tempo(rate)
+        try:
+            self.p.setPlaybackRate(actual)
+            self.p2.setPlaybackRate(actual)
+        except Exception:
+            pass
+        return actual
+
     def save_settings(self):
         try:
             old={}
@@ -247,7 +264,8 @@ class Win(QMainWindow):
                 try:old=json.loads(SETTINGS_FILE.read_text())
                 except Exception:old={}
             old.update({"theme":self.theme,"eq":self.eq_values,"wallpaper":self.wallpaper,"crossfade":self.crossfade,"crossfade_ms":self.crossfade_ms,"gapless":self.gapless,
-                "replaygain":self.replaygain,"mpris_enabled":self.mpris_enabled,"tray_enabled":self.tray_enabled,
+                "replaygain":self.replaygain,"skip_silence":self.skip_silence_processor.enabled,"playback_tempo":self.tempo_pitch_processor.tempo,
+                "mpris_enabled":self.mpris_enabled,"tray_enabled":self.tray_enabled,
                 "listenbrainz_token":self.lb_token,"listenbrainz_enabled":self.lb_enabled,
                 "lastfm_api_key":self.lastfm_key,"lastfm_api_secret":self.lastfm_secret,"lastfm_session_key":self.lastfm_session,"lastfm_enabled":self.lastfm_enabled})
             SETTINGS_FILE.write_text(json.dumps(old))
@@ -1550,6 +1568,10 @@ class Win(QMainWindow):
         if 0<=i<len(self.rows):
             self.fadeTimer.stop(); self.crossfade_started=False; self._pending_next=None; self._apply_output_volume(); self.p2.stop(); self.au2.setVolume(0.0)
             x=self.rows[i]; self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}; self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play(); self.update_playing_indicator(); self.d.played(x[0]); self.now.setText(f"{x[1]}\n{x[2]} • {x[3]}"); self.art(x[0])
+            if hasattr(self, "skip_silence_processor") and self.skip_silence_processor.enabled:
+                lead_ms = self.skip_silence_processor.detect_leading_silence(x[0])
+                if lead_ms > 200:
+                    QTimer.singleShot(60, lambda ms=lead_ms: self.p.setPosition(ms))
         if self.video_player:
             self.video_player.load_current()
 

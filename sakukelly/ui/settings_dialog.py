@@ -186,6 +186,27 @@ class SettingsDialog(QDialog):
         risuko_row.addWidget(self.concValue)
         v.addLayout(risuko_row)
 
+        self._hr(v)
+        v.addWidget(self.label("DSP · TEMPO Y SALTO DE SILENCIOS"))
+        self.skipSilenceBox = QCheckBox("Omitir silencios iniciales de las canciones (Skip Silence)")
+        self.skipSilenceBox.setChecked(getattr(self.parent, "skip_silence", False))
+        self.skipSilenceBox.toggled.connect(self.skip_silence_toggled)
+        v.addWidget(self.skipSilenceBox)
+
+        tempoRow = QHBoxLayout(); tempoRow.addWidget(QLabel("Velocidad de reproducción (Tempo)"))
+        cur_tempo = int(round(getattr(getattr(self.parent, "tempo_pitch_processor", None), "tempo", 1.0) * 100))
+        self.tempoSlider = QSlider(Qt.Orientation.Horizontal)
+        self.tempoSlider.setRange(50, 200)  # 0.50x a 2.00x
+        self.tempoSlider.setValue(cur_tempo)
+        self.tempoSlider.valueChanged.connect(self.tempo_changed)
+        tempoRow.addWidget(self.tempoSlider, 1)
+        self.tempoValue = QLabel(f"{cur_tempo / 100:.2f}x"); self.tempoValue.setObjectName("value")
+        tempoRow.addWidget(self.tempoValue)
+        v.addLayout(tempoRow)
+
+        pitchHelp = QLabel("Tono (Pitch Shift): Hueco arquitectónico preparado en pipeline — disponible oficialmente en v1.1.")
+        pitchHelp.setObjectName("hint"); v.addWidget(pitchHelp)
+
         v.addStretch()
         self.commit_eq()
         return page
@@ -341,6 +362,16 @@ class SettingsDialog(QDialog):
         self.concValue.setText(str(val))
         if hasattr(self.parent, "download_manager"):
             self.parent.download_manager.set_max_concurrent(val)
+    def skip_silence_toggled(self, on):
+        self.parent.skip_silence = bool(on)
+        if hasattr(self.parent, "skip_silence_processor"):
+            self.parent.skip_silence_processor.enabled = bool(on)
+        self.parent.save_settings()
+    def tempo_changed(self, val):
+        rate = val / 100.0
+        self.tempoValue.setText(f"{rate:.2f}x")
+        self.parent.set_playback_tempo(rate)
+        self.parent.save_settings()
     def gapless_changed(self,on):
         self.parent.gapless=bool(on); self.parent.save_settings()
         if on and self.crossfade.isChecked():self.crossfade.setChecked(False)
