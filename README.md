@@ -10,7 +10,7 @@
 
 ---
 
-Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMultimedia, `ytmusicapi`, `spotdl`, `ffmpeg` y Argos Translate. Diseñado con una interfaz moderna **MetroSpot** de alto contraste (`#000000` / `#1ED760`), catálogo oficial de YouTube Music, gestor de descargas persistente con concurrencia estilo Risuko, salto de silencios, tempo variable y traducción offline de letras sincronizadas a 30 FPS.
+Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMultimedia, `spotdl`, `ffmpeg` y Argos Translate. Diseñado con una interfaz **Material You** adaptable, streaming de YouTube, gestor de descargas persistente con concurrencia estilo Risuko, salto de silencios, tempo variable y traducción offline de letras sincronizadas a 30 FPS.
 
 ---
 
@@ -41,10 +41,8 @@ Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMult
   - Interfaz de ultra-alto contraste (`#000000` fondo puro, `#121212` superficies, `#282828` bordes y `#1ED760` acento musical vibrante).
   - Eliminación completa de efectos glassmorphism pesados en favor de una estética limpia, ágil y de hardware moderno.
   - Símbolo e icono vectorial propio restilizado manteniendo el nombre y la identidad **Sakukelly** en toda la aplicación.
-- **Catálogo Oficial de YouTube Music (`ytmusicapi`)**:
-  - Navegación de portada (Home feed), explorador por géneros/estados de ánimo, búsqueda completa y acceso a listas personales.
-  - Login seguro mediante WebView de cookies (almacenadas con permisos estrictos `chmod 0600` en el directorio de usuario).
-  - Manejo proactivo de estados de red: sesión caducada → aviso de re-login; sin conexión → caché SQLite local; HTTP 429 → pausa con aviso descriptivo.
+- **Streaming de YouTube**:
+  - Búsqueda y reproducción de contenido mediante `yt-dlp`, con descarga de contenido autorizado.
 - **Gestor de Descargas Paralelo Persistente (Estilo Risuko)**:
   - Motor dual con `spotdl` y fallback `yt-dlp` vía invocación desacoplada por subprocesos.
   - Descargas simultáneas configurables (1 a 5 descargas concurrentes, 3 por defecto).

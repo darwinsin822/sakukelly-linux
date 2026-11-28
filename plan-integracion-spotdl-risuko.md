@@ -10,7 +10,7 @@
 ## 1. Fase 0: Arquitectura del Proveedor spotdl por CLI
 
 ### 1.1 Principios y Regla de Oro
-- **Spotify es solo para metadatos:** Ningún byte de audio cifrado se descarga de Spotify. `spotdl` toma la URL de la canción, álbum o playlist de Spotify, extrae título, artista, álbum, portada y metadatos ISRC, y busca y descarga la pista de audio de mejor calidad directamente desde YouTube / YouTube Music.
+- **Spotify es solo para metadatos:** Ningún byte de audio cifrado se descarga de Spotify. `spotdl` toma la URL de la canción, álbum o playlist de Spotify, extrae título, artista, álbum, portada y metadatos ISRC, y busca y descarga la pista de audio de mejor calidad desde fuentes públicas autorizadas.
 - **Ejecución Desacoplada Asíncrona:**
   - El CLI `spotdl` o `yt-dlp` se ejecuta a través de procesos hijos controlados (`QProcess` o subprocesos en background workers).
   - Nunca bloquea la interfaz de usuario de PyQt6 ni congela la reproducción de música en curso.
@@ -27,7 +27,7 @@ Se añade a la base de datos de Sakukelly una tabla dedicada e indexada:
 CREATE TABLE IF NOT EXISTS download_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_url TEXT NOT NULL,
-    provider TEXT NOT NULL,          -- 'spotdl', 'yt-dlp', 'ytmusic'
+    provider TEXT NOT NULL,          -- 'spotdl' o 'yt-dlp'
     title TEXT NOT NULL,
     artist TEXT,
     album TEXT,

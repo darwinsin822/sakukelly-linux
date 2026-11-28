@@ -77,35 +77,8 @@ APP_VERSION = "6.6.0"
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 SINGLE_INSTANCE_KEY = "sakukelly-single-instance-v1"
 
-CREDENTIALS_FILE = HOME / "credentials.json"
-YTM_CACHE_DIR = HOME / "ytm_cache"
-YTM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DOWNLOADS_DIR = HOME / "downloads"
 DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
-
-def save_secure_json(path, data):
-    """Guarda un JSON con permisos estrictos 0600 (solo lectura/escritura del propietario)."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    temp_file = p.with_suffix(".tmp")
-    with open(temp_file, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    try:
-        os.chmod(temp_file, 0o600)
-    except Exception:
-        pass
-    temp_file.replace(p)
-
-def load_secure_json(path, default=None):
-    """Carga de forma segura un JSON local de credenciales o configuración."""
-    p = Path(path)
-    if not p.exists():
-        return default if default is not None else {}
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default if default is not None else {}
 
 COVER_CACHE=HOME/"covers"
 COVER_CACHE.mkdir(parents=True,exist_ok=True)
@@ -113,7 +86,7 @@ AMBIENT_CACHE=HOME/"ambient_bg.png"
 LYRICS_CACHE=HOME/"lyrics"
 LYRICS_CACHE.mkdir(parents=True,exist_ok=True)
 GAPLESS_MS=120  # ventana de traspaso casi instantáneo entre pistas (modo gapless)
-REPLAYGAIN_TARGET_LUFS=-14.0  # mismo objetivo que usan Spotify/YouTube Music
+REPLAYGAIN_TARGET_LUFS=-14.0  # objetivo de normalización de volumen
 MPRIS_ART_CACHE=HOME/"mpris_art.png"
 MPRIS_BUS_NAME="org.mpris.MediaPlayer2.sakukelly"
 MPRIS_OBJECT_PATH="/org/mpris/MediaPlayer2"
@@ -129,4 +102,3 @@ THEMES = {
  "mono":   {"deep":"#0e0e10","mid":"#1c1c1f","accent":"#e5e5e5","accent2":"#8a8a8a","text":"#f5f5f5","dim":"#a0a0a0"},
  "candy":  {"deep":"#1a0b2e","mid":"#2e1065","accent":"#ff4fd8","accent2":"#4facfe","text":"#fff1fd","dim":"#c4acd9"},
 }
-

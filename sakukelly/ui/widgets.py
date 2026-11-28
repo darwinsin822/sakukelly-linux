@@ -2,11 +2,12 @@
 letra karaoke animada, forma de onda decorativa, lista con arrastre y
 marco con soporte de "soltar" (drag & drop) de pistas."""
 import json, re, math
-from PyQt6.QtCore import Qt, QRect, QMimeData, pyqtSignal, QTimer
-from PyQt6.QtGui import QColor, QPainter, QPen, QBrush, QLinearGradient, QDrag
-from PyQt6.QtWidgets import QLabel, QWidget, QListWidget, QFrame, QGraphicsDropShadowEffect
+from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QMimeData, pyqtSignal, QTimer
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QBrush, QLinearGradient, QRadialGradient, QDrag
+from PyQt6.QtWidgets import QLabel, QWidget, QListWidget, QFrame, QPushButton, QGraphicsDropShadowEffect
 from PyQt6.QtMultimedia import QMediaPlayer
 from sakukelly.config import THEMES
+from sakukelly.ui.design_system import M3
 
 def hex_to_rgb(h):
     """Convierte '#rrggbb' a una tupla (r,g,b) para usar en rgba() de QSS."""
@@ -23,25 +24,20 @@ def glass_shadow(widget,blur=16,dx=0,dy=4,alpha=80):
 
 
 def mini_player_qss(t):
-    """Hoja de estilos Metro para el mini-player."""
-    accent = t.get('accent', '#1ED760')
-    accent2 = t.get('accent2', '#25f46e')
-    deep = t.get('deep', '#000000')
-    mid = t.get('mid', '#121212')
-    text = t.get('text', '#ffffff')
-    dim = t.get('dim', '#b3b3b3')
-    border = t.get('border', '#282828')
+    """Hoja de estilos Material You 3 para el mini-player."""
+    c = M3
     return f"""
-    #miniPlayer{{background:{deep};border:1px solid {border};color:{text};font-family:'Segoe UI','Inter','Ubuntu','Noto Sans',sans-serif;font-size:13px}}
-    #miniPlayer QLabel{{color:{text}}}
-    #miniPlayer QPushButton{{background:{mid};border:1px solid {border};border-radius:4px;padding:6px 14px;color:{text};font-weight:600}}
-    #miniPlayer QPushButton:hover{{background:#1e1e1e;border-color:{accent}}}
-    #miniPlayer QSlider::groove:horizontal{{height:4px;background:#282828;border-radius:2px}}
-    #miniPlayer QSlider::sub-page:horizontal{{background:{accent};border-radius:2px}}
-    #miniPlayer QSlider::handle:horizontal{{background:#ffffff;width:12px;height:12px;margin:-4px 0;border-radius:6px;border:1px solid {accent}}}
-    #miniPlayer QCheckBox{{color:{dim};spacing:8px}}
-    #miniPlayer QCheckBox::indicator{{width:16px;height:16px;border-radius:3px;background:{mid};border:1px solid {border}}}
-    #miniPlayer QCheckBox::indicator:checked{{background:{accent};border:1px solid {accent}}}
+    #miniPlayer{{background:{c['surface']};border:1px solid {c['outline_variant']};border-radius:24px;color:{c['on_surface']};font-family:'Inter','Segoe UI Variable','Segoe UI','Ubuntu','Noto Sans',sans-serif;font-size:13px}}
+    #miniPlayer QLabel{{color:{c['on_surface']}}}
+    #miniPlayer QPushButton{{background:{c['surface_container_high']};border:1px solid transparent;border-radius:20px;padding:8px 16px;color:{c['on_surface']};font-weight:600}}
+    #miniPlayer QPushButton:hover{{background:{c['surface_variant']}}}
+    #miniPlayer QPushButton:checked{{background:{c['primary_container']};border-color:{c['primary']};color:{c['on_primary_container']}}}
+    #miniPlayer QSlider::groove:horizontal{{height:4px;background:{c['outline_variant']};border-radius:2px}}
+    #miniPlayer QSlider::sub-page:horizontal{{background:{c['primary']};border-radius:2px}}
+    #miniPlayer QSlider::handle:horizontal{{background:{c['primary']};width:14px;height:14px;margin:-5px 0;border-radius:7px}}
+    #miniPlayer QCheckBox{{color:{c['on_surface_variant']};spacing:8px}}
+    #miniPlayer QCheckBox::indicator{{width:16px;height:16px;border-radius:4px;background:{c['surface_container_high']};border:1px solid {c['outline']}}}
+    #miniPlayer QCheckBox::indicator:checked{{background:{c['primary']};border:1px solid {c['primary']}}}
     """
 
 
@@ -117,31 +113,28 @@ class KaraokeLabel(QLabel):
 
 
 class WaveformWidget(QWidget):
-    """Decorative live-looking waveform for the main player."""
+    """Decorative waveform styled with Material You 3 tonal roles."""
     def __init__(self,parent=None):
-        super().__init__(parent);self.setObjectName("waveform");self.setFixedHeight(58);self.phase=0
-        self.timer=QTimer(self);self.timer.setInterval(120);self.timer.timeout.connect(self.tick);self.timer.start()
+        super().__init__(parent);self.setObjectName("waveform");self.setFixedHeight(52);self.phase=0
+        self.timer=QTimer(self);self.timer.setInterval(140);self.timer.timeout.connect(self.tick);self.timer.start()
     def tick(self):
         self.phase=(self.phase+1)%1000;self.update()
     def paintEvent(self,event):
         pa=QPainter(self);pa.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w,h=self.width(),self.height();cy=h/2;bars=43;gap=3.0;bw=max(2.0,(w-gap*(bars-1))/bars)
-        playing=False;theme_key="noche"
-        win=self.window()
-        try:
-            playing=win.p.playbackState()==QMediaPlayer.PlaybackState.PlayingState
-            theme_key=getattr(win,"theme","noche")
+        w,h=self.width(),self.height();cy=h/2;bars=37;gap=3.0;bw=max(2.0,(w-gap*(bars-1))/bars)
+        playing=False
+        try: playing=self.window().p.playbackState()==QMediaPlayer.PlaybackState.PlayingState
         except Exception: pass
-        tk=THEMES.get(theme_key,THEMES["noche"])
-        accent=QColor(tk["accent2"]);white=QColor(255,255,255,235)
-        ph=self.phase*0.12
-        half=(bars-1)/2
+        primary=QColor(M3["primary"]);idle=QColor(M3["on_surface_variant"]);idle.setAlpha(115)
+        ph=self.phase*0.12;half=(bars-1)/2
         for i in range(bars):
             x=i*(bw+gap);d=abs(i-half)/half
             env=max(.14,1-d*.88)
-            wave=(.48+.52*abs(math.sin(i*.67+ph))) if playing else (.38+.34*abs(math.sin(i*.55)))
-            bh=max(4,h*env*wave);c=white if i<bars*.42 else accent
-            pa.setPen(QPen(c,bw,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap));pa.drawLine(int(x+bw/2),int(cy-bh/2),int(x+bw/2),int(cy+bh/2))
+            wave=(.48+.52*abs(math.sin(i*.67+ph))) if playing else (.34+.30*abs(math.sin(i*.55)))
+            bh=max(4,h*env*wave)
+            c=primary if (playing and i<bars*.58) or i<bars*.30 else idle
+            pa.setPen(QPen(c,bw,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+            pa.drawLine(int(x+bw/2),int(cy-bh/2),int(x+bw/2),int(cy+bh/2))
 
 
 class TrackListWidget(QListWidget):
@@ -173,178 +166,72 @@ class DropPlayerFrame(QFrame):
         e.ignore()
 
 
-from PyQt6.QtWidgets import QPushButton
-from PyQt6.QtGui import QRadialGradient, QPainterPath
-from PyQt6.QtCore import QPointF, QRectF
+class MaterialPlayButton(QPushButton):
+    """Botón Play/Pause Material You 3.
 
-class PowerampPlayButton(QPushButton):
-    """Botón Play/Pause táctil estilo Poweramp:
-    - Doble bisel metálico oscuro con relieve cenital.
-    - Núcleo cóncavo con gradiente dopamínico.
-    - Halo de luz circular neón persistente mientras está en reproducción.
-    - Renderizado vectorial de alta fidelidad sin aliasing."""
+    Superficie circular plana con los roles ``primary`` / ``on_primary`` y una
+    capa de estado tonal al pasar el ratón. Sustituye el antiguo bisel neón de
+    Poweramp por el lenguaje visual de Material 3.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(68, 68)
+        self.setFixedSize(72, 72)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._is_playing = False
-        self._accent = "#7c5cff"
-        self._accent2 = "#33e0ff"
-        self._halo_phase = 0.0
-        self._pulse_dir = 1
-
-        # Timer para sutil pulsación viva del halo neón
-        self._pulse_timer = QTimer(self)
-        self._pulse_timer.setInterval(40)
-        self._pulse_timer.timeout.connect(self._on_pulse_tick)
+        self._primary = QColor(M3["primary"])
+        self._on_primary = QColor(M3["on_primary"])
 
     def set_theme_colors(self, accent_hex, accent2_hex):
-        self._accent = accent_hex
-        self._accent2 = accent2_hex
+        # Compatibilidad con el resto del reproductor: Material You conserva el
+        # rol semántico primary en lugar de los acentos neón heredados.
         self.update()
 
     def set_playing_state(self, playing: bool):
         if self._is_playing != playing:
             self._is_playing = playing
-            if playing:
-                self._pulse_timer.start()
-            else:
-                self._pulse_timer.stop()
-                self._halo_phase = 0.0
             self.update()
-
-    def _on_pulse_tick(self):
-        # Pulsación orgánica sutil entre 0.70 y 1.0
-        self._halo_phase += 0.035 * self._pulse_dir
-        if self._halo_phase >= 1.0:
-            self._halo_phase = 1.0
-            self._pulse_dir = -1
-        elif self._halo_phase <= 0.0:
-            self._halo_phase = 0.0
-            self._pulse_dir = 1
-        self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        w = self.width()
-        h = self.height()
+        w, h = self.width(), self.height()
         center = QPointF(w / 2.0, h / 2.0)
-        btn_radius = 25.5
+        radius = min(w, h) / 2.0 - 2.0
 
-        ar, ag, ab = hex_to_rgb(self._accent)
-        a2r, a2g, a2b = hex_to_rgb(self._accent2)
-
-        # 1. Halo Neón Circular Persistente (solo cuando está reproduciendo)
-        if self._is_playing:
-            glow_intensity = 0.75 + 0.25 * self._halo_phase
-            halo_grad = QRadialGradient(center, 33.5)
-            halo_grad.setColorAt(0.70, QColor(ar, ag, ab, 0))
-            halo_grad.setColorAt(0.80, QColor(ar, ag, ab, int(150 * glow_intensity)))
-            halo_grad.setColorAt(0.92, QColor(a2r, a2g, a2b, int(190 * glow_intensity)))
-            halo_grad.setColorAt(1.0, QColor(a2r, a2g, a2b, 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(halo_grad))
-            p.drawEllipse(center, 33.5, 33.5)
-
-        # 2. Sombra de profundidad de botón (Drop shadow)
-        shadow_grad = QRadialGradient(QPointF(center.x(), center.y() + 2), btn_radius + 3)
-        shadow_grad.setColorAt(0.80, QColor(0, 0, 0, 160))
-        shadow_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(shadow_grad))
-        p.drawEllipse(QPointF(center.x(), center.y() + 2), btn_radius + 2, btn_radius + 2)
-
-        # 3. Anillo metálico exterior (Bisel de hardware con relieve de luz)
-        outer_grad = QLinearGradient(center.x(), center.y() - btn_radius, center.x(), center.y() + btn_radius)
+        base = QColor(self._primary)
         if self.isDown():
-            outer_grad.setColorAt(0.0, QColor(25, 24, 35))
-            outer_grad.setColorAt(1.0, QColor(50, 48, 65))
+            base = base.darker(112)
         elif self.underMouse():
-            outer_grad.setColorAt(0.0, QColor(80, 78, 105))
-            outer_grad.setColorAt(0.5, QColor(40, 38, 55))
-            outer_grad.setColorAt(1.0, QColor(20, 18, 28))
-        else:
-            outer_grad.setColorAt(0.0, QColor(65, 62, 85))
-            outer_grad.setColorAt(0.5, QColor(32, 30, 44))
-            outer_grad.setColorAt(1.0, QColor(14, 12, 20))
+            base = base.lighter(106)
 
-        p.setBrush(QBrush(outer_grad))
-        # Borde exterior fino con brillo superior
-        border_pen = QPen(QColor(255, 255, 255, 75 if not self.isDown() else 25), 1.2)
-        p.setPen(border_pen)
-        p.drawEllipse(center, btn_radius, btn_radius)
+        # Capa de estado M3: un anillo tonal suave, nunca un halo neón.
+        if self.underMouse() or self._is_playing:
+            ring = QColor(self._primary)
+            ring.setAlpha(46)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(ring))
+            p.drawEllipse(center, radius + 3.0, radius + 3.0)
 
-        # 4. Núcleo cóncavo dopamínico interior (Radio 21px)
-        core_radius = 21.0
-        core_grad = QRadialGradient(QPointF(center.x(), center.y() - (1.5 if not self.isDown() else -1.5)), core_radius)
-        if self.isDown():
-            core_grad.setColorAt(0.0, QColor(int(ar * 0.7), int(ag * 0.7), int(ab * 0.7)))
-            core_grad.setColorAt(0.85, QColor(int(ar * 0.9), int(ag * 0.9), int(ab * 0.9)))
-            core_grad.setColorAt(1.0, QColor(int(a2r * 0.8), int(a2g * 0.8), int(a2b * 0.8)))
-        elif self._is_playing:
-            # Estado sonando: núcleo vibrante
-            core_grad.setColorAt(0.0, QColor(255, 255, 255, 230))
-            core_grad.setColorAt(0.35, QColor(a2r, a2g, a2b, 245))
-            core_grad.setColorAt(1.0, QColor(ar, ag, ab, 255))
-        else:
-            # Estado pausado: cóncavo metálico dopamínico elegante
-            core_grad.setColorAt(0.0, QColor(a2r, a2g, a2b, 220))
-            core_grad.setColorAt(0.70, QColor(ar, ag, ab, 230))
-            core_grad.setColorAt(1.0, QColor(int(ar * 0.75), int(ag * 0.75), int(ab * 0.75), 245))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(base))
+        p.drawEllipse(center, radius, radius)
 
-        p.setPen(QPen(QColor(0, 0, 0, 70), 1.0))
-        p.setBrush(QBrush(core_grad))
-        p.drawEllipse(center, core_radius, core_radius)
-
-        # 5. Icono Vectorial Centrado (Play o Pause) con relieve
-        ico_color = QColor(15, 14, 25) if self._is_playing else QColor(255, 255, 255)
-        # Sombra del icono
-        shadow_ico_color = QColor(0, 0, 0, 90) if not self._is_playing else QColor(255, 255, 255, 110)
-
+        p.setBrush(QBrush(self._on_primary))
+        p.setPen(Qt.PenStyle.NoPen)
         if self._is_playing:
-            # Dos barras de pausa estilizadas
-            bar_w = 4.2
-            bar_h = 15.0
-            r_bar = 2.0
-            y_bar = center.y() - bar_h / 2.0
-            # Sombra
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(shadow_ico_color))
-            p.drawRoundedRect(QRectF(center.x() - 6.5, y_bar + 1.0, bar_w, bar_h), r_bar, r_bar)
-            p.drawRoundedRect(QRectF(center.x() + 2.3, y_bar + 1.0, bar_w, bar_h), r_bar, r_bar)
-            # Frente
-            p.setBrush(QBrush(ico_color))
-            p.drawRoundedRect(QRectF(center.x() - 6.5, y_bar, bar_w, bar_h), r_bar, r_bar)
-            p.drawRoundedRect(QRectF(center.x() + 2.3, y_bar, bar_w, bar_h), r_bar, r_bar)
+            bar_w = 5.0
+            bar_h = 20.0
+            gap = 5.0
+            y = center.y() - bar_h / 2.0
+            p.drawRoundedRect(QRectF(center.x() - gap - bar_w, y, bar_w, bar_h), 2.0, 2.0)
+            p.drawRoundedRect(QRectF(center.x() + gap, y, bar_w, bar_h), 2.0, 2.0)
         else:
-            # Triángulo de reproducción apuntando a la derecha
             path = QPainterPath()
-            offset_x = 1.5
-            x_left = center.x() - 5.5 + offset_x
-            x_right = center.x() + 7.5 + offset_x
-            y_top = center.y() - 8.5
-            y_mid = center.y()
-            y_bot = center.y() + 8.5
-
-            path.moveTo(x_left, y_top)
-            path.lineTo(x_right, y_mid)
-            path.lineTo(x_left, y_bot)
+            path.moveTo(center.x() - 7.0, center.y() - 11.0)
+            path.lineTo(center.x() + 11.0, center.y())
+            path.lineTo(center.x() - 7.0, center.y() + 11.0)
             path.closeSubpath()
-
-            # Sombra de icono
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(shadow_ico_color))
-            shadow_path = QPainterPath()
-            shadow_path.moveTo(x_left, y_top + 1.2)
-            shadow_path.lineTo(x_right, y_mid + 1.2)
-            shadow_path.lineTo(x_left, y_bot + 1.2)
-            shadow_path.closeSubpath()
-            p.fillPath(shadow_path, shadow_ico_color)
-
-            # Frente del triángulo con redondeo visual
-            p.fillPath(path, ico_color)
-
+            p.fillPath(path, self._on_primary)
+        p.end()
 

@@ -2,7 +2,7 @@
 
 Soporta descarga mediante spotdl CLI (para canciones, listas y álbumes de
 Spotify buscando el equivalente en YouTube sin tocar audio de Spotify) y
-yt-dlp para enlaces directos de YouTube/YTM.
+yt-dlp para enlaces directos de YouTube.
 Persiste estado en SQLite (`download_queue`), con control de pausa/reanudar,
 límite de concurrencia configurable (1 a 5, por defecto 3) y notificación
 explícita de errores (429, red caída, etc.).
@@ -104,7 +104,7 @@ class DownloadTask(QObject):
             p.setProgram(spotdl_bin)
             p.setArguments(args)
         else:
-            # yt-dlp para enlaces directos de YouTube / YTM
+    # yt-dlp para enlaces directos de YouTube
             template = str(Path(folder) / "%(title).150s [%(id)s].%(ext)s")
             args = [
                 "--no-playlist", "--no-warnings", "--geo-bypass",

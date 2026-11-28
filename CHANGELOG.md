@@ -7,10 +7,8 @@
   - Estética oscura de alto contraste `#000000` con superficies `#121212`, acento verde vibrante `#1ED760` y bordes sutiles `#282828`.
   - Eliminación total de efectos glassmorphism pesados para una experiencia fluida y reactiva.
   - Símbolo musical y logotipo vectorial restilizado manteniendo el nombre y branding **Sakukelly** en toda la interfaz.
-- **Catálogo Oficial de YouTube Music (M1)**:
-  - Integración nativa con `ytmusicapi` para explorar canciones recomendadas, novedades, estados de ánimo y listas personales.
-  - Flujo de autenticación segura por cookies WebView almacenadas en archivo protegido `0600` (`~/.local/share/sakukelly/credentials.json`).
-  - Manejo integral de estados y errores: sesión caducada → diálogo de reconexión; sin red → caché SQLite local; HTTP 429 → pausa con aviso informativo.
+- **Streaming de YouTube**:
+  - Búsqueda y reproducción mediante `yt-dlp`, sin catálogo ni autenticación adicional.
 - **Gestor de Descargas Paralelo estilo Risuko (Fases 0–3)**:
   - Motor desacoplado mediante binario `spotdl` y fallback `yt-dlp` vía `QProcess`.
   - Cola persistente en base de datos SQLite con estados `queued`, `downloading`, `paused`, `completed`, `failed`.

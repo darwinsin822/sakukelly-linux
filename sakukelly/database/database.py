@@ -25,7 +25,6 @@ class DB:
   self.c.execute("CREATE TABLE IF NOT EXISTS stream_history(id INTEGER PRIMARY KEY AUTOINCREMENT,stream_id TEXT,played_at INTEGER)")
   self.c.execute("CREATE TABLE IF NOT EXISTS artist_mbid(artist TEXT PRIMARY KEY,mbid TEXT,resolved_at INTEGER DEFAULT 0)")
   self.c.execute("""CREATE TABLE IF NOT EXISTS scrobble_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,service TEXT,artist TEXT,title TEXT,album TEXT,duration_s INTEGER,listened_at INTEGER,attempts INTEGER DEFAULT 0)""")
-  self.c.execute("CREATE TABLE IF NOT EXISTS ytm_cache(key TEXT PRIMARY KEY,data TEXT,updated_at INTEGER)")
   self.c.execute("""CREATE TABLE IF NOT EXISTS download_queue(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_url TEXT NOT NULL,
@@ -224,27 +223,6 @@ class DB:
  def stats(self):
   return self.c.execute("SELECT COALESCE(SUM(plays),0),COALESCE(SUM(seconds),0) FROM playstats").fetchone(),self.c.execute("SELECT path,plays FROM playstats ORDER BY plays DESC LIMIT 10").fetchall()
 
- # ---- Caché YouTube Music (ytm_cache) -----------------------------------
- def ytm_get_cache(self, key, max_age_seconds=86400):
-  row = self.c.execute("SELECT data, updated_at FROM ytm_cache WHERE key=?", (str(key),)).fetchone()
-  if not row:
-   return None
-  data_str, updated_at = row
-  if max_age_seconds and (time.time() - updated_at > max_age_seconds):
-   return None
-  try:
-   return json.loads(data_str)
-  except Exception:
-   return None
-
- def ytm_set_cache(self, key, data):
-  data_str = json.dumps(data, ensure_ascii=False)
-  now = int(time.time())
-  self.c.execute("""INSERT INTO ytm_cache(key, data, updated_at) VALUES(?,?,?)
-  ON CONFLICT(key) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at""",
-  (str(key), data_str, now))
-  self.c.commit()
-
  # ---- Cola Persistente de Descargas (download_queue estilo Risuko) -------
  def queue_add_download(self, source_url, provider, title, artist="", album="", cover_url="", target_folder=""):
   now = int(time.time())
@@ -319,4 +297,3 @@ def child_folders(db, folder):
         except ValueError:
             pass
     return sorted(found,key=str.casefold)
-

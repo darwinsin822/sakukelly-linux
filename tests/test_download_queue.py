@@ -13,8 +13,8 @@ class TestDownloadQueue(unittest.TestCase):
 
     def test_queue_add_and_list(self):
         item_id = self.db.queue_add_download(
-            source_url="https://music.youtube.com/watch?v=abcdef12345",
-            provider="ytmusic",
+            source_url="https://open.spotify.com/track/abcdef12345",
+            provider="spotdl",
             title="Song Test",
             artist="Artist Test",
             album="Album Test",
@@ -55,13 +55,6 @@ class TestDownloadQueue(unittest.TestCase):
         items = self.db.queue_list_downloads()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["id"], id2)
-
-    def test_ytm_cache(self):
-        sample_data = {"home": [{"title": "Quick Picks", "contents": []}]}
-        self.db.ytm_set_cache("home_feed", sample_data)
-        cached = self.db.ytm_get_cache("home_feed", max_age_seconds=3600)
-        self.assertIsNotNone(cached)
-        self.assertEqual(cached["home"][0]["title"], "Quick Picks")
 
 if __name__ == "__main__":
     unittest.main()
