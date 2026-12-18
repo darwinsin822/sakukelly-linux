@@ -1,16 +1,15 @@
-# Sakukelly Music v6.6.0 para Linux (MetroSpot Edition)
+# Sakukelly Music v7.1.2 para Linux
 
-[![Descargar .deb](https://img.shields.io/badge/Descargar%20Sakukelly%20.deb-v6.6.0%20(Linux%20Mint%20%2F%20Ubuntu)-1ED760?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_6.6.0-1_all.deb)
+[![Descargar .deb](https://img.shields.io/badge/Descargar%20.deb-v7.1.2%20(Mint%20%7C%20Ubuntu%20%7C%20Debian)-1ED760?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_7.1.2-1_all.deb)
+[![Descargar AppImage](https://img.shields.io/badge/Descargar%20AppImage-v7.1.2%20(Fedora%20%7C%20x86__64)-3C6EB4?style=for-the-badge&logo=fedora&logoColor=white)](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/SakukellyMusic-7.1.2-x86_64.AppImage)
 [![Latest Release](https://img.shields.io/github/v/release/darwinsin822/sakukelly-linux?style=for-the-badge&labelColor=0d1117)](https://github.com/darwinsin822/sakukelly-linux/releases)
 [![License](https://img.shields.io/github/license/darwinsin822/sakukelly-linux?style=for-the-badge&labelColor=0d1117)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux_(Debian_|_Ubuntu_|_Mint)-blue.svg?style=for-the-badge&labelColor=0d1117)](https://github.com/darwinsin822/sakukelly-linux)
 
-> 🐧 **¿Quieres instalar Sakukelly Music en tu PC Linux?**  
-> 👉 **[Descarga Directa del Instalador .deb](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_6.6.0-1_all.deb)** *(Compatible con Linux Mint, Ubuntu y Debian — doble clic para instalar)*
+> 🐧 **Descargas directas de Sakukelly Music v7.1.2**
+> - **Linux Mint / Ubuntu / Debian (`.deb`):** [sakukelly_7.1.2-1_all.deb](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_7.1.2-1_all.deb) *(2,4 MB)*
+> - **Fedora / Universal x86_64 (`.AppImage`):** [SakukellyMusic-7.1.2-x86_64.AppImage](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/SakukellyMusic-7.1.2-x86_64.AppImage) *(999 KB)*
 
----
-
-Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMultimedia, `spotdl`, `ffmpeg` y Argos Translate. Diseñado con una interfaz **Material You** adaptable, streaming de YouTube, gestor de descargas persistente con concurrencia estilo Risuko, salto de silencios, tempo variable y traducción offline de letras sincronizadas a 30 FPS.
+Reproductor de música local de alta fidelidad para Linux escrito en Python 3 y PyQt6. Combina una estética minimalista inspirada en **ReChord** con disco de vinilo fluido a 60 FPS (sin hueco central), **12 temas** (elegantes como *Negro & Dorado* y dopamínicos), controles en vivo de **Blur, Opacidad y Contraste**, apartado **Spotify · Descargador** de alto contraste, letras karaoke sincronizadas con traducción offline (**Argos Translate**) y herramientas de audio **DSP**.
 
 ---
 
@@ -18,18 +17,23 @@ Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMult
 
 <div align="center">
 
-### 🎵 Colección & Reproductor con Espectro de Audio
-<img src="./assets/screenshots/screenshot_collection.png" alt="Colección de música y reproductor con visualizador" width="95%" style="border-radius: 8px; margin-bottom: 16px;" />
+### 🎵 Inicio & Reproductor de Vinilo Fluido (60 FPS)
+<img src="./assets/screenshot-home.jpg" alt="Sakukelly Music inicio y reproductor de vinilo" width="95%" />
 
 <br/>
 
-### 🟢 Integración Spotify & Descargador de Playlists
-<img src="./assets/screenshots/screenshot_spotify.png" alt="Spotify y servicios de descarga integrados" width="95%" style="border-radius: 8px; margin-bottom: 16px;" />
+### 🟢 Spotify · Descargador (Alto Contraste)
+<img src="./assets/screenshot-spotify.jpg" alt="Spotify Descargador en Sakukelly Music" width="95%" />
 
 <br/>
 
-### 🔴 Búsqueda y Streaming Directo de YouTube
-<img src="./assets/screenshots/screenshot_youtube.png" alt="Búsqueda y streaming en tiempo real de YouTube" width="95%" style="border-radius: 8px; margin-bottom: 16px;" />
+### 📁 Biblioteca Local por Carpetas
+<img src="./assets/screenshot-folders.jpg" alt="Explorador de carpetas locales en Sakukelly Music" width="95%" />
+
+<br/>
+
+### ⚙️ Configuración Minimalista Estilo Spotify
+<img src="./assets/screenshot-settings.jpg" alt="Configuración estilo Spotify en Sakukelly Music" width="95%" />
 
 </div>
 
@@ -37,94 +41,59 @@ Reproductor de música avanzado para Linux escrito en Python 3 con PyQt6, QtMult
 
 ## ✨ Características Principales
 
-- **Rediseño MetroSpot (Tema Metro v6.6.0)**:
-  - Interfaz de ultra-alto contraste (`#000000` fondo puro, `#121212` superficies, `#282828` bordes y `#1ED760` acento musical vibrante).
-  - Eliminación completa de efectos glassmorphism pesados en favor de una estética limpia, ágil y de hardware moderno.
-  - Símbolo e icono vectorial propio restilizado manteniendo el nombre y la identidad **Sakukelly** en toda la aplicación.
-- **Streaming de YouTube**:
-  - Búsqueda y reproducción de contenido mediante `yt-dlp`, con descarga de contenido autorizado.
-- **Gestor de Descargas Paralelo Persistente (Estilo Risuko)**:
-  - Motor dual con `spotdl` y fallback `yt-dlp` vía invocación desacoplada por subprocesos.
-  - Descargas simultáneas configurables (1 a 5 descargas concurrentes, 3 por defecto).
-  - Cola persistente en SQLite con soporte para pausar, reanudar y cancelar tareas individuales.
-- **Motor de Audio Profesional y DSP**:
-  - **Salto de silencios automático**: Detección inteligente de silencios iniciales mediante análisis FFmpeg con caché local.
-  - **Control de tempo/velocidad**: Ajuste fluido de tempo de reproducción de 0.5x a 2.0x (con slot arquitectónico reservado para pitch en v1.1).
-  - Ecualizador paramétrico de 10 bandas y normalización ReplayGain (EBU R128).
-  - Reproducción continua sin pausas (*Gapless*) y fundido cruzado (*Crossfade*).
-- **Letras Sincronizadas & Traducción Offline (Argos Translate)**:
-  - Sincronización precisa a 30 FPS con interpolación temporal milimétrica.
-  - Traducción de letras offline automática y privada mediante Argos Translate con carga perezosa (cero impacto en el arranque) y modo bilingüe.
-  - Preservación matemática de las marcas de tiempo LRC `[mm:ss.xx]`.
-- **Integración con el Sistema Desktop**:
-  - Integración nativa D-Bus MPRIS v2 (`org.mpris.MediaPlayer2.sakukelly`) para teclas multimedia globales.
-  - Bandeja del sistema (Tray icon) y scrobbling automático a **ListenBrainz** y **Last.fm**.
-  - Candado de instancia única IPC vía `QLocalSocket`.
+- **Reproductor de Alta Fidelidad (100% local, sin streaming de YouTube)**:
+  - **Disco de vinilo fluido a 60 FPS** con caché offscreen a 2×, rotación por delta real (`time.monotonic()`), brazo mecánico animado y **carátula circular limpia sin hueco central**.
+  - **2 skins**: *Vinilo giratorio* y *Poster*.
+  - **Vinyl Studio**: 5 acabados del disco (*Color de la carátula*, *Vinilo negro clásico*, *Obsidiana dorada*, *Esmeralda*, *Humo translúcido*).
+  - **Audio Fidelity Score (0–100)** real calculado desde códec, bit depth, sample rate, bitrate y canales.
+- **Apariencia Personalizable (Estilo Spotify)**:
+  - **12 temas de color**: *Obsidiana*, *Negro & Dorado*, *AMOLED Puro*, *Vinyl Esmeralda*, *Cyberpunk Neón*, *Aurora Dopamina*, *Solar Pop*, *Vaporwave*, *Rubí Terciopelo*, *Noche Estrellada*, *Atardecer* y *Monocromo*.
+  - Sliders en vivo de **Desenfoque (Blur)**, **Opacidad de paneles** y **Contraste de fondo** con scrim dedicado para máxima legibilidad en letras y listas.
+- **Spotify · Descargador (Alto Contraste)**:
+  - Detector de enlaces de Spotify y accesos directos a **SpotDown** y proveedores web de descarga con tarjetas oscuras de alto contraste.
+- **Productividad y Audio DSP**:
+  - **Sleep Timer** (`15/30/45/60 min` o fin de pista).
+  - **Mini Player flotante** siempre visible.
+  - **Importador de listas locales** `.m3u`, `.m3u8`, `.pls` y `.cue`.
+  - **Letras karaoke sincronizadas** con ajuste de offset, traducción offline (**Argos Translate**) y exportación de **tarjeta PNG** para compartir.
+  - **Ecualizador de 8 bandas**, **ReplayGain**, **Skip Silence**, **Tempo variable** (`0.5x`–`2.0x`), *Crossfade* y *Gapless*.
+  - **Escaneo de biblioteca tolerante a fallos** (SQLite WAL, coerción segura de tags y limpieza de pistas fantasma).
+  - **Atajos de teclado**: `Espacio` (play/pausa), `Ctrl+→`/`Ctrl+←` (sig/ant), `Ctrl+F` (buscar), `Ctrl+L` (letras), `Ctrl+K` (cola), `M` (silenciar).
 
 ---
 
-## 🛠️ Requisitos e Instalación
+## 🛠️ Instalación
 
-### Dependencias de Sistema (Linux/Debian/Ubuntu)
+### Linux Mint / Ubuntu / Debian (`.deb`)
 ```bash
-sudo apt update
-sudo apt install -y python3 python3-pyqt6 python3-pyqt6.qtmultimedia python3-dbus ffmpeg
+sudo apt install ./sakukelly_7.1.2-1_all.deb
 ```
+*(Incluye dependencias automáticas: `python3`, `python3-pyqt6`, `python3-pyqt6.qtmultimedia`, `python3-dbus`, `ffmpeg`.)*
 
-### 📥 Instalación mediante Paquete Debian `.deb` (1 Clic)
-1. **[Descargar sakukelly_6.5.2-1_all.deb aquí](https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_6.5.2-1_all.deb)** *(3.1 MB)*.
-2. Haz doble clic sobre el archivo en tu carpeta de Descargas y presiona **«Instalar paquete»**.
-3. *O desde la terminal en 1 comando:*
+### Fedora (`.AppImage`)
 ```bash
-wget https://github.com/darwinsin822/sakukelly-linux/releases/latest/download/sakukelly_6.6.0-1_all.deb
-sudo dpkg -i sakukelly_6.6.0-1_all.deb
-sudo apt install -f  # Para resolver dependencias si fuera necesario
+sudo dnf install -y python3-pyqt6 ffmpeg
+chmod +x SakukellyMusic-7.1.2-x86_64.AppImage
+./SakukellyMusic-7.1.2-x86_64.AppImage
 ```
 
 ---
 
-## 🧪 Pruebas Automatizadas
-
-El proyecto cuenta con una suite completa de pruebas unitarias automatizadas (`tests/`):
+## 🧪 Pruebas y Empaquetado
 
 ```bash
-# Ejecutar todas las pruebas unitarias
+# Ejecutar suite de pruebas unitarias (21/21)
 python3 -m unittest discover -s tests -p "test_*.py" -v
-```
 
----
-
-## 📦 Construcción e Integración Continua (DevOps)
-
-Para construir el paquete `.deb` de forma automatizada y verificada:
-
-```bash
+# Generar paquete .deb
 ./scripts/build_deb.sh
-```
 
-El script ejecuta automáticamente:
-1. La suite de pruebas unitarias (`tests/`).
-2. Verificación de sintaxis de Python (`py_compile`).
-3. Empaquetado final con `dpkg-deb`.
+# Generar paquete .AppImage
+./scripts/build_appimage.sh
+```
 
 ---
 
-## 📊 Evidencia de Ejecución en Vivo
+## 👏 Créditos y Licencia
 
-A continuación se muestra la evidencia empírica de la ejecución determinista del pipeline de verificación e integridad técnica:
-
-<div align="center">
-  <img src="./assets/sakukelly-linux-execution.png" alt="Execution Results" width="95%" style="border-radius: 8px; border: 1px solid #282e3e; margin: 16px 0;" />
-</div>
-
-## 👏 Agradecimientos y Créditos
-
-Este proyecto se nutre de la vibrante comunidad de software musical libre:
-- **InnerTune**: Agradecimiento especial por la inspiración en los flujos de interacción, navegación de catálogo y streaming musical.
-- **Metrolist**: Reconocimiento por la elegancia visual, la sobria estética Metro de alto contraste y los principios ergonómicos de interfaz.
-
-Todo el código de Sakukelly para Linux está escrito desde cero de forma limpia en Python 3 y PyQt6 bajo licencia MIT, sin portar código fuente GPL de terceros.
-
-## 📄 Licencia
-
-Desarrollado para el proyecto Sakukelly. Licencia MIT.
+Desarrollado bajo licencia **MIT** (ver [LICENSE](LICENSE)). Estética inspirada en [ReChord](https://github.com/dabestakoh/ReChord) manteniendo la identidad, logo y arquitectura de **Sakukelly Music**.
