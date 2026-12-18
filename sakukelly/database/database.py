@@ -11,7 +11,11 @@ from sakukelly.config import HOME, EXT
 class DB:
  def __init__(self, db_path=None):
   path = Path(db_path) if db_path else (HOME/"library.db")
-  self.c=sqlite3.connect(path)
+  self.c=sqlite3.connect(path, timeout=15)
+  try:
+   self.c.execute("PRAGMA journal_mode=WAL")
+  except Exception:
+   pass
   self.c.execute("""CREATE TABLE IF NOT EXISTS songs(path TEXT PRIMARY KEY,title TEXT,artist TEXT,album TEXT,genre TEXT,year TEXT,duration REAL,fav INTEGER DEFAULT 0,rating INTEGER DEFAULT 0)""")
   self.c.execute("CREATE TABLE IF NOT EXISTS folders(path TEXT PRIMARY KEY)")
   self.c.execute("CREATE TABLE IF NOT EXISTS playlists(name TEXT PRIMARY KEY)")
@@ -52,21 +56,83 @@ class DB:
 
   self.c.commit()
  def tag(self,a,k,d=""):
-  try:return (a.get(k) or [d])[0]
-  except:return d
+  try:
+   v=a.get(k)
+   if not v:return str(d)
+   item=v[0] if isinstance(v,(list,tuple)) else v
+   if isinstance(item,bytes):
+    item=item.decode("utf-8","replace")
+   return str(item).replace("\x00","").strip() or str(d)
+  except Exception:
+   return str(d)
+ def _safe_text(self,val,default=""):
+  try:
+   s=str(val if val is not None else default)
+   return s.encode("utf-8","replace").decode("utf-8","replace").replace("\x00","")
+  except Exception:
+   return str(default)
  def scan(self,f):
-  self.c.execute("INSERT OR IGNORE INTO folders VALUES(?)",(f,));n=0
-  for p in Path(f).rglob("*"):
-   if not p.is_file() or p.suffix.lower() not in EXT:continue
-   t,ar,al,g,y,d=p.stem,"Artista desconocido","Álbum desconocido","","",0
-   if MF:
+  root=Path(f)
+  if not root.exists() or not root.is_dir():
+   return 0
+  root_str=self._safe_text(root)
+  self.c.execute("INSERT OR IGNORE INTO folders VALUES(?)",(root_str,))
+  n=0
+  seen_paths=set()
+  def _on_err(_err):
+   pass
+  for dirpath,dirnames,filenames in os.walk(str(root),followlinks=False,onerror=_on_err):
+   dirnames[:]=[d for d in dirnames if not d.startswith(".")]
+   for fname in filenames:
+    if fname.startswith("."):continue
+    p=Path(dirpath)/fname
+    if p.suffix.lower() not in EXT:continue
     try:
-     a=MF(p,easy=True)
-     if a:t=self.tag(a,"title",t);ar=self.tag(a,"artist",ar);al=self.tag(a,"album",al);g=self.tag(a,"genre");y=self.tag(a,"date");d=getattr(getattr(a,"info",None),"length",0) or 0
-    except:pass
-   self.c.execute("""INSERT INTO songs(path,title,artist,album,genre,year,duration) VALUES(?,?,?,?,?,?,?)
-   ON CONFLICT(path) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,genre=excluded.genre,year=excluded.year,duration=excluded.duration""",(str(p),t,ar,al,g,y,d));n+=1
-  self.c.commit();return n
+     if not p.is_file():continue
+    except OSError:
+     continue
+    p_str=self._safe_text(p)
+    seen_paths.add(p_str)
+    t=self._safe_text(p.stem,"Sin título")
+    ar,al,g,y,d="Artista desconocido","Álbum desconocido","","",0.0
+    if MF:
+     try:
+      a=MF(str(p),easy=True)
+      if a is not None:
+       t=self.tag(a,"title",t)
+       ar=self.tag(a,"artist",ar)
+       al=self.tag(a,"album",al)
+       g=self.tag(a,"genre","")
+       y=self.tag(a,"date","")
+       raw_d=getattr(getattr(a,"info",None),"length",0) or 0
+       try:
+        fd=float(raw_d)
+        d=fd if (fd==fd and 0.0<=fd<86400.0) else 0.0
+       except Exception:
+        d=0.0
+     except Exception:
+      pass
+    try:
+     self.c.execute("""INSERT INTO songs(path,title,artist,album,genre,year,duration) VALUES(?,?,?,?,?,?,?)
+     ON CONFLICT(path) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,genre=excluded.genre,year=excluded.year,duration=excluded.duration""",
+     (p_str,self._safe_text(t),self._safe_text(ar),self._safe_text(al),self._safe_text(g),self._safe_text(y),float(d)))
+     n+=1
+    except Exception:
+     continue
+  # Prune dead entries inside this folder that no longer exist on disk.
+  try:
+   prefix=root_str.rstrip(os.sep)+os.sep+"%"
+   existing=[r[0] for r in self.c.execute("SELECT path FROM songs WHERE path LIKE ?",(prefix,)).fetchall()]
+   dead=[ep for ep in existing if ep not in seen_paths and not Path(ep).exists()]
+   for ep in dead:
+    self.c.execute("DELETE FROM songs WHERE path=?",(ep,))
+  except Exception:
+   pass
+  try:
+   self.c.commit()
+  except Exception:
+   pass
+  return n
  def remove_folder(self,f):
   f=str(Path(f))
   # Remove only the library registration. Files on disk are never deleted.

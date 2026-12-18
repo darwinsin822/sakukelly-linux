@@ -1,38 +1,28 @@
-"""Configuración y constantes compartidas de Sakukelly.
+"""Configuración y constantes compartidas de Sakukelly Music (reproductor 100% local).
 
 Módulo sin dependencias de Qt más allá de Path, para que cualquier otro
-módulo (database, dsp, metadata, streaming, lyrics, services, ui) lo pueda
-importar sin arrastrar toda la aplicación.
+módulo (database, dsp, metadata, lyrics, services, ui) lo pueda importar
+sin arrastrar toda la aplicación.
 """
 from pathlib import Path
-import re, sys, shutil
+import sys, shutil
 
 IS_WINDOWS = (sys.platform == "win32")
 
 if IS_WINDOWS:
-    HOME = Path.home() / "AppData" / "Local" / "sakukelly"
+    _legacy_home = Path.home() / "AppData" / "Local" / "sakukelly"
+    _new_home = Path.home() / "AppData" / "Local" / "rechord"
+    HOME = _legacy_home if _legacy_home.exists() else (_new_home if _new_home.exists() else _legacy_home)
     APP_ICON = str(Path(__file__).parent / "assets" / "sakukelly.svg")
 else:
-    HOME = Path.home() / ".local/share/sakukelly"
-    APP_ICON = "/usr/share/icons/hicolor/scalable/apps/sakukelly.svg"
+    _legacy_home = Path.home() / ".local/share/sakukelly"
+    _new_home = Path.home() / ".local/share/rechord"
+    HOME = _legacy_home if _legacy_home.exists() else (_new_home if _new_home.exists() else _legacy_home)
+    _sys_icon = Path("/usr/share/icons/hicolor/scalable/apps/sakukelly.svg")
+    APP_ICON = str(_sys_icon) if _sys_icon.exists() else str(Path(__file__).parent / "assets" / "sakukelly.svg")
 
 HOME.mkdir(parents=True, exist_ok=True)
 
-def get_ytdlp_bin():
-    if IS_WINDOWS:
-        _bin_dir = Path(__file__).parent.parent / "bin"
-        _yt_exe = _bin_dir / "yt-dlp.exe"
-        return str(_yt_exe) if _yt_exe.exists() else (shutil.which("yt-dlp") or "yt-dlp")
-    user_yt = HOME / "bin" / "yt-dlp"
-    if user_yt.exists():
-        return str(user_yt)
-    pkg_yt = Path(__file__).parent / "bin" / "yt-dlp"
-    if pkg_yt.exists():
-        return str(pkg_yt)
-    sys_yt = Path("/usr/lib/sakukelly/bin/yt-dlp")
-    if sys_yt.exists():
-        return str(sys_yt)
-    return shutil.which("yt-dlp") or "/usr/bin/yt-dlp"
 
 def get_ffmpeg_bin():
     if IS_WINDOWS:
@@ -50,55 +40,50 @@ def get_ffmpeg_bin():
         return str(sys_ff)
     return shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
 
-def get_spotdl_bin():
-    if IS_WINDOWS:
-        _bin_dir = Path(__file__).parent.parent / "bin"
-        _sp_exe = _bin_dir / "spotdl.exe"
-        return str(_sp_exe) if _sp_exe.exists() else (shutil.which("spotdl") or "spotdl")
-    user_sp = HOME / "bin" / "spotdl"
-    if user_sp.exists():
-        return str(user_sp)
-    pkg_sp = Path(__file__).parent / "bin" / "spotdl"
-    if pkg_sp.exists():
-        return str(pkg_sp)
-    sys_sp = Path("/usr/lib/sakukelly/bin/spotdl")
-    if sys_sp.exists():
-        return str(sys_sp)
-    return shutil.which("spotdl") or "spotdl"
 
-YTDLP = get_ytdlp_bin()
 FFMPEG = get_ffmpeg_bin()
-SPOTDL = get_spotdl_bin()
-EXT={".mp3",".flac",".wav",".ogg",".m4a",".aac",".opus",".wma",".ape",".mka"}
-SETTINGS_FILE = HOME/"settings.json"
+EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".opus", ".wma", ".ape", ".mka", ".aiff", ".aif", ".alac"}
+SETTINGS_FILE = HOME / "settings.json"
 APP_ID = "sakukelly"
 APP_NAME = "Sakukelly Music"
-APP_VERSION = "6.6.0"
-YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+APP_VERSION = "7.1.2"
 SINGLE_INSTANCE_KEY = "sakukelly-single-instance-v1"
 
-DOWNLOADS_DIR = HOME / "downloads"
-DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
-
-COVER_CACHE=HOME/"covers"
-COVER_CACHE.mkdir(parents=True,exist_ok=True)
-AMBIENT_CACHE=HOME/"ambient_bg.png"
-LYRICS_CACHE=HOME/"lyrics"
-LYRICS_CACHE.mkdir(parents=True,exist_ok=True)
-GAPLESS_MS=120  # ventana de traspaso casi instantáneo entre pistas (modo gapless)
-REPLAYGAIN_TARGET_LUFS=-14.0  # objetivo de normalización de volumen
-MPRIS_ART_CACHE=HOME/"mpris_art.png"
-MPRIS_BUS_NAME="org.mpris.MediaPlayer2.sakukelly"
-MPRIS_OBJECT_PATH="/org/mpris/MediaPlayer2"
-MPRIS_ROOT_IFACE="org.mpris.MediaPlayer2"
-MPRIS_PLAYER_IFACE="org.mpris.MediaPlayer2.Player"
+COVER_CACHE = HOME / "covers"
+COVER_CACHE.mkdir(parents=True, exist_ok=True)
+AMBIENT_CACHE = HOME / "ambient_bg.png"
+LYRICS_CACHE = HOME / "lyrics"
+LYRICS_CACHE.mkdir(parents=True, exist_ok=True)
+GAPLESS_MS = 120
+REPLAYGAIN_TARGET_LUFS = -14.0
+MPRIS_ART_CACHE = HOME / "mpris_art.png"
+MPRIS_BUS_NAME = "org.mpris.MediaPlayer2.sakukelly"
+MPRIS_OBJECT_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_ROOT_IFACE = "org.mpris.MediaPlayer2"
+MPRIS_PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
 
 
 THEMES = {
- "metro":  {"deep":"#000000","mid":"#121212","surface":"#181818","border":"#282828","accent":"#1ED760","accent2":"#25f46e","text":"#ffffff","dim":"#b3b3b3"},
- "noche":  {"deep":"#0d1233","mid":"#1a2050","accent":"#7c5cff","accent2":"#33e0ff","text":"#f2f3fb","dim":"#a9adcf"},
- "sunset": {"deep":"#2b0f2e","mid":"#4a1942","accent":"#ff6b6b","accent2":"#ffb347","text":"#fff3f3","dim":"#d6afc9"},
- "forest": {"deep":"#0b1f19","mid":"#123329","accent":"#3ddc97","accent2":"#9be15d","text":"#effff8","dim":"#9fc8b8"},
- "mono":   {"deep":"#0e0e10","mid":"#1c1c1f","accent":"#e5e5e5","accent2":"#8a8a8a","text":"#f5f5f5","dim":"#a0a0a0"},
- "candy":  {"deep":"#1a0b2e","mid":"#2e1065","accent":"#ff4fd8","accent2":"#4facfe","text":"#fff1fd","dim":"#c4acd9"},
+    # Clásicos ReChord / Elegantes
+    "rechord":   {"label": "Obsidiana",         "deep": "#000000", "mid": "#0D0D0F", "surface": "#141416", "border": "#2C2C2E", "accent": "#FFFFFF", "accent2": "#D1D1D6", "text": "#FFFFFF", "dim": "#9A9AA2", "red": "#FA2D48"},
+    "gold":      {"label": "Negro & Dorado",    "deep": "#050505", "mid": "#110E08", "surface": "#19150C", "border": "#3F3216", "accent": "#D4AF37", "accent2": "#F5D76E", "text": "#FFF8E1", "dim": "#B8A679", "red": "#FA2D48"},
+    "amoled":    {"label": "AMOLED Puro",       "deep": "#000000", "mid": "#050506", "surface": "#0C0C0E", "border": "#242426", "accent": "#FFFFFF", "accent2": "#AEAEB2", "text": "#FFFFFF", "dim": "#9A9AA2", "red": "#FA2D48"},
+    "vinyl":     {"label": "Vinyl Esmeralda",   "deep": "#06110E", "mid": "#0D201B", "surface": "#132B24", "border": "#24473D", "accent": "#4BE3AC", "accent2": "#A8F5D8", "text": "#F2FBF7", "dim": "#9AC0B1", "red": "#FA2D48"},
+    # Dopamínicos
+    "cyberpunk": {"label": "Cyberpunk Neón",    "deep": "#090014", "mid": "#16032B", "surface": "#21073E", "border": "#4D1773", "accent": "#FF2A85", "accent2": "#00F0FF", "text": "#FFFFFF", "dim": "#C9B0E3", "red": "#FF2A85"},
+    "aurora":    {"label": "Aurora Dopamina",   "deep": "#041216", "mid": "#08222A", "surface": "#0D303A", "border": "#1B5260", "accent": "#00F5A0", "accent2": "#00D9F5", "text": "#F4FFFC", "dim": "#98D1C7", "red": "#FF4D6D"},
+    "solar":     {"label": "Solar Pop",         "deep": "#160802", "mid": "#291005", "surface": "#381608", "border": "#662C12", "accent": "#FF6B00", "accent2": "#FFD60A", "text": "#FFF8F0", "dim": "#D6AF92", "red": "#FF3B30"},
+    "vapor":     {"label": "Vaporwave",         "deep": "#120622", "mid": "#210B3D", "surface": "#2D1152", "border": "#582491", "accent": "#FF71CE", "accent2": "#01CDFE", "text": "#FFF5FC", "dim": "#C8AEE6", "red": "#FF4D8D"},
+    "ruby":      {"label": "Rubí Terciopelo",   "deep": "#140407", "mid": "#24080E", "surface": "#310B14", "border": "#61192A", "accent": "#FF2E54", "accent2": "#FF9EB1", "text": "#FFF5F7", "dim": "#CFA0AA", "red": "#FF2E54"},
+    "noche":     {"label": "Noche Estrellada",  "deep": "#090B14", "mid": "#111524", "surface": "#171C2E", "border": "#2C3554", "accent": "#8E7AFF", "accent2": "#33E0FF", "text": "#FFFFFF", "dim": "#A9B0CF", "red": "#FA2D48"},
+    "sunset":    {"label": "Atardecer",         "deep": "#1A0A14", "mid": "#2D1122", "surface": "#3B172D", "border": "#612A4C", "accent": "#FF6B6B", "accent2": "#FFB347", "text": "#FFF3F3", "dim": "#D6AFC9", "red": "#FF453A"},
+    "mono":      {"label": "Monocromo",         "deep": "#0A0A0A", "mid": "#141416", "surface": "#1C1C1E", "border": "#303034", "accent": "#FFFFFF", "accent2": "#A1A1AA", "text": "#FFFFFF", "dim": "#9A9AA2", "red": "#FA2D48"},
+}
+
+VINYL_FINISHES = {
+    "artwork": "Color de la carátula",
+    "classic": "Vinilo negro clásico",
+    "gold":    "Obsidiana dorada",
+    "emerald": "Esmeralda",
+    "smoke":   "Humo translúcido",
 }

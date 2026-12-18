@@ -1,18 +1,14 @@
-"""Ventana principal de Sakukelly: SettingsDialog, Win (QMainWindow) y
-VideoPlayer.
+"""Ventana principal de ReChord (reproductor de música 100% local).
 
-Esta es, por ahora, una reubicacion literal del antiguo app.py monolitico
-(fase de reorganizacion pura, sin tocar una sola linea de logica interna).
-El motor de reproduccion (QMediaPlayer, crossfade, cola) sigue viviendo
-dentro de Win: separarlo de verdad en core/playback_engine.py y
-core/queue.py queda pendiente para una fase futura, cuando se pueda
-verificar interactivamente (crossfade, drag&drop) en una maquina real.
+Estética inspirada en dabestakoh/ReChord: paleta AMOLED obsidiana,
+disco de vinilo giratorio con brazo mecánico y carátula circular central,
+tinte ambiental dinámico y lectura de formato de audio de alta fidelidad.
 """
 #!/usr/bin/env python3
 import os, json, time, hashlib, subprocess, re
 from pathlib import Path
 from PyQt6.QtCore import Qt, QUrl, QUrlQuery, QSize, QProcess, QTimer, QPropertyAnimation, QEasingCurve, QItemSelectionModel
-from PyQt6.QtGui import QDesktopServices, QPixmap, QColor, QPainter, QIcon
+from PyQt6.QtGui import QDesktopServices, QPixmap, QColor, QPainter, QIcon, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PyQt6.QtWidgets import *
@@ -29,37 +25,32 @@ except Exception:
     DBUS_AVAILABLE=False
 
 from sakukelly.config import (EXT, SETTINGS_FILE, APP_NAME, APP_VERSION, APP_ICON,
-    YTDLP, FFMPEG, YT_ID_RE, COVER_CACHE, AMBIENT_CACHE, LYRICS_CACHE,
+    FFMPEG, COVER_CACHE, AMBIENT_CACHE, LYRICS_CACHE,
     GAPLESS_MS, REPLAYGAIN_TARGET_LUFS, MPRIS_ART_CACHE, MPRIS_BUS_NAME,
     MPRIS_PLAYER_IFACE, THEMES)
 from sakukelly.database.database import DB, folder_rows, child_folders
 from sakukelly.dsp.audio_backend import DSPBackend, SkipSilenceProcessor, TempoPitchProcessor
 from sakukelly.metadata.artwork import (cover_pixmap, blurred_pixmap, embedded_or_folder_cover, artwork_for_rows,
     gradient_pixmap, generic_cover_pixmap, has_cached_cover, save_generic_cover_to_cache)
-from sakukelly.streaming.youtube import resolve_thumb
 from sakukelly.lyrics.lyrics import parse_lrc, embedded_synced_lyrics, lyrics_cache_key, clean_lyrics_query
 from sakukelly.services.mpris import MPRISService
-from sakukelly.ui.widgets import KaraokeLabel, WaveformWidget, TrackListWidget, DropPlayerFrame, MaterialPlayButton, hex_to_rgb, glass_shadow
+from sakukelly.ui.widgets import (KaraokeLabel, WaveformWidget, TrackListWidget, DropPlayerFrame,
+    VinylDiscWidget, PosterSkinWidget, TapeDeckWidget, MiniFloatingPlayer,
+    RechordPlayButton, MaterialPlayButton, hex_to_rgb, glass_shadow)
 from sakukelly.ui.icons import get_icon, render_icon_pixmap
 from sakukelly.services.lastfm import LastFmService
 from sakukelly.services.listenbrainz import ListenBrainzService
-from sakukelly.streaming.resolver import YouTubeSearcher, YouTubeStreamResolver
-from sakukelly.streaming.downloader import YouTubeDownloader
 from sakukelly.core.queue import next_index, prev_index
 
 
 
 from sakukelly.ui.settings_dialog import SettingsDialog
-from sakukelly.ui.video_player import VideoPlayer
-from sakukelly.ui.design_system import M3, material_you_qss
-from sakukelly.streaming.download_manager import RisukoDownloadManager
+from sakukelly.ui.design_system import RECHORD, M3, rechord_qss, material_you_qss
 
 
-# Secciones visibles de la barra lateral. Offline y Playlists se retiraron en
-# v7: las descargas viven en "Descargas" y la biblioteca local en sus vistas.
+# Secciones de Sakukelly Music (biblioteca local + descargador Spotify por web).
 NAV_SECTIONS = [
     ("⌂", "Inicio"),
-    ("◉", "Streaming"),
     ("🎵", "Spotify"),
     ("♥", "Favoritos"),
     ("♫", "Canciones"),
@@ -73,26 +64,10 @@ NAV_SECTIONS = [
 class Win(QMainWindow):
     def __init__(self):
         super().__init__(); self.d=DB(); self.rows=[]; self.i=-1; self.queue=[]; self.view="Inicio"; self.filter=None
-        self.shuffle=False; self.repeat=False; self.currentFolder=None; self.theme="metro"
-        self.stream_rows=[]; self.stream_current=None; self.local_current=None; self.video_player=None; self.hybrid_process=None; self.hybrid_token=0; self.net=QNetworkAccessManager(self)
+        self.shuffle=False; self.repeat=False; self.currentFolder=None; self.theme="rechord"
+        self.stream_rows=[]; self.stream_current=None; self.local_current=None; self.net=QNetworkAccessManager(self)
         self.lastfm_service=LastFmService(self.net)
         self.lb_service=ListenBrainzService(self.net)
-        self.download_manager=RisukoDownloadManager(db=self.d, parent=self)
-        # ---- Streaming: busqueda, resolucion de URL y descarga -------------
-        # La orquestacion de QProcess/yt-dlp vive en sakukelly/streaming/;
-        # aqui solo se conectan las senales a los slots que actualizan la UI.
-        self.youtube_searcher=YouTubeSearcher(self)
-        self.youtube_searcher.resultsReady.connect(self._on_youtube_results)
-        self.youtube_searcher.searchFailed.connect(self._on_youtube_search_failed)
-        self.youtube_resolver=YouTubeStreamResolver(self)
-        self.youtube_resolver.resolved.connect(self._on_stream_resolved)
-        self.youtube_resolver.failed.connect(self._on_stream_resolve_failed)
-        self.youtube_downloader=YouTubeDownloader(self)
-        self.youtube_downloader.progress.connect(lambda msg:self.statusBar().showMessage(msg,2500))
-        self.youtube_downloader.finishedOk.connect(self._on_download_finished)
-        self.youtube_downloader.failed.connect(lambda:self.statusBar().showMessage("La descarga no pudo completarse",7000))
-        self.stream_search_timer=QTimer(self); self.stream_search_timer.setSingleShot(True); self.stream_search_timer.setInterval(380); self.stream_search_timer.timeout.connect(self.search_youtube)
-        self.deezer_timer=QTimer(self);self.deezer_timer.setSingleShot(True);self.deezer_timer.setInterval(800);self.deezer_timer.timeout.connect(self.search_deezer)
         self.skip_silence_processor = SkipSilenceProcessor(enabled=False)
         self.tempo_pitch_processor = TempoPitchProcessor(default_tempo=1.0)
         self.load_settings()
@@ -107,13 +82,15 @@ class Win(QMainWindow):
 
         base=QWidget(); base.setObjectName("base"); self.setCentralWidget(base); outer=QVBoxLayout(base); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
 
-        # Topbar del mockup
-        top=QFrame(); top.setObjectName("topbar"); top.setFixedHeight(66); th=QHBoxLayout(top); th.setContentsMargins(18,8,24,8)
+        # Topbar minimalista
+        top=QFrame(); top.setObjectName("topbar"); top.setFixedHeight(64); th=QHBoxLayout(top); th.setContentsMargins(20,10,24,10); th.setSpacing(14)
         self.topbarFrame=top
-        topBrand=QLabel("♪  Sakukelly Music"); topBrand.setObjectName("topBrand"); topBrand.setMinimumWidth(255); th.addWidget(topBrand)
-        th.addStretch()
-        self.search=QLineEdit(); self.search.setObjectName("search"); self.search.setPlaceholderText("⌕  ¿Qué quieres reproducir?"); self.search.setMaximumWidth(450); self.search.setMinimumWidth(320)
-        self.search.textChanged.connect(self.search_changed); self.search.returnPressed.connect(self.search_youtube); th.addWidget(self.search,1); th.addStretch()
+        topBrand=QLabel("♪  Sakukelly Music"); topBrand.setObjectName("topBrand"); th.addWidget(topBrand)
+        th.addStretch(1)
+        self.search=QLineEdit(); self.search.setObjectName("search"); self.search.setPlaceholderText("⌕  Buscar canciones, artistas o álbumes…")
+        self.search.setFixedHeight(38); self.search.setMinimumWidth(360); self.search.setMaximumWidth(520)
+        self.search.textChanged.connect(self.search_changed); self.search.returnPressed.connect(self.refresh); th.addWidget(self.search,2)
+        th.addStretch(1)
         cfg=QPushButton("⚙"); cfg.setObjectName("circle"); cfg.clicked.connect(self.settings); th.addWidget(cfg)
         self.avatar=QLabel("D"); self.avatar.setObjectName("avatar"); self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter); self.avatar.setFixedSize(40,40); th.addWidget(self.avatar)
         outer.addWidget(top)
@@ -129,6 +106,7 @@ class Win(QMainWindow):
             b=QPushButton(f"{icon}   {n}"); b.setObjectName("nav"); b.clicked.connect(lambda _,x=n:self.nav(x)); sv.addWidget(b)
         sv.addStretch(1)
         add=QPushButton("＋ Añadir música"); add.setObjectName("primary"); add.clicked.connect(self.folder); sv.addWidget(add)
+        imp=QPushButton("≡ Importar lista"); imp.setToolTip("Importar playlist .m3u / .m3u8 / .pls / .cue"); imp.clicked.connect(self.import_playlist_file); sv.addWidget(imp)
         body.addWidget(side)
 
         # Contenido central
@@ -157,6 +135,11 @@ class Win(QMainWindow):
         badge=QLabel("LETRAS · KARAOKE");badge.setObjectName("lyricsBadge");lyricsHeader.addWidget(badge)
         lyricsHeader.addStretch()
 
+        self.btnShareLyric=QPushButton("↥ Compartir")
+        self.btnShareLyric.setToolTip("Guardar tarjeta PNG con el verso actual y la carátula")
+        self.btnShareLyric.setStyleSheet("font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.08);")
+        self.btnShareLyric.clicked.connect(self.export_lyric_share_card)
+        lyricsHeader.addWidget(self.btnShareLyric)
         self.btnTranslateLyrics=QPushButton("🌐 Traducir (Argos)")
         self.btnTranslateLyrics.setObjectName("btnTranslateLyrics")
         self.btnTranslateLyrics.setCheckable(True)
@@ -196,39 +179,48 @@ class Win(QMainWindow):
         self.lyricsEmpty.setWordWrap(True);self.lyricsEmpty.hide();lv.addWidget(self.lyricsEmpty,1)
         self._lyrics_labels=[];self._lyrics_lines=[];self._lyrics_synced=False;self._lyrics_current_idx=-1;self._lyrics_token=0
         mv.addWidget(self.lyricsPanel,1)
+        self._build_spotify_panel(mv)
         body.addWidget(main,1)
 
-        # ---- Panel Spotify (se instala en el contenido central) ----
-        # Se crea una sola vez aquí y se muestra/oculta con nav("Spotify").
-        self._build_spotify_panel(mv)
-
-        # Player principal derecho: siempre visible, sin ocupar el borde inferior.
-        player=DropPlayerFrame(); player.setObjectName("player"); player.setFixedWidth(340); player.dropped.connect(self.player_drop)
+        # Panel principal derecho estilo ReChord: Vinilo giratorio + metadata Hi-Res.
+        player=DropPlayerFrame(); player.setObjectName("player"); player.setFixedWidth(352); player.dropped.connect(self.player_drop)
         self.playerFrame=player
         glass_shadow(player,blur=52,dx=-6,dy=0,alpha=140)
-        ph=QVBoxLayout(player); ph.setContentsMargins(16,18,16,16); ph.setSpacing(10)
-        pt=QLabel("AHORA SUENA");pt.setObjectName("playerEyebrow");ph.addWidget(pt)
-        self.cover=QLabel("♪"); self.cover.setObjectName("cover"); self.cover.setFixedSize(300,300)
-        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter); ph.addWidget(self.cover,0,Qt.AlignmentFlag.AlignHCenter)
-        self.wave=WaveformWidget(self);ph.addWidget(self.wave)
+        ph=QVBoxLayout(player); ph.setContentsMargins(18,18,18,18); ph.setSpacing(10)
+        pHead=QHBoxLayout(); pt=QLabel("AHORA SUENA"); pt.setObjectName("playerEyebrow"); pHead.addWidget(pt)
+        pHead.addStretch(); ph.addLayout(pHead)
+        self.skinStack=QStackedWidget(); self.skinStack.setFixedSize(304,290)
+        self.vinyl=VinylDiscWidget(self)
+        self.vinyl.set_finish(getattr(self,"vinyl_finish","artwork"))
+        self.poster=PosterSkinWidget(self)
+        self.skinStack.addWidget(self.vinyl)
+        self.skinStack.addWidget(self.poster)
+        ph.addWidget(self.skinStack,0,Qt.AlignmentFlag.AlignHCenter)
+        self.cover=self.vinyl
+        self.set_player_skin(getattr(self,"player_skin","vinyl"),save=False)
+        self.wave=WaveformWidget(self); ph.addWidget(self.wave)
         self.now=QLabel("Nada reproduciéndose"); self.now.setObjectName("now")
-        self.now.setWordWrap(True);self.now.setAlignment(Qt.AlignmentFlag.AlignCenter);ph.addWidget(self.now)
+        self.now.setWordWrap(True); self.now.setAlignment(Qt.AlignmentFlag.AlignCenter); ph.addWidget(self.now)
         self.nowArtist=QLabel("Biblioteca local"); self.nowArtist.setObjectName("nowArtist")
-        self.nowArtist.setWordWrap(True);self.nowArtist.setAlignment(Qt.AlignmentFlag.AlignCenter);ph.addWidget(self.nowArtist)
-        actions=QHBoxLayout();actions.setSpacing(12);actions.addStretch()
-        self.favBtn=QPushButton();self.favBtn.setObjectName("actionBtn");self.favBtn.setIconSize(QSize(20,20));self.favBtn.setToolTip("Favorito");self.favBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.favBtn.clicked.connect(self.favorite);actions.addWidget(self.favBtn)
-        self.dlBtn=QPushButton();self.dlBtn.setObjectName("actionBtn");self.dlBtn.setIconSize(QSize(20,20));self.dlBtn.setToolTip("Descargar contenido autorizado");self.dlBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.dlBtn.clicked.connect(self.download_current_stream);actions.addWidget(self.dlBtn)
-        self.miniBtn=QPushButton();self.miniBtn.setObjectName("actionBtn");self.miniBtn.setIconSize(QSize(20,20));self.miniBtn.setToolTip("Abrir mini-player");self.miniBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.miniBtn.clicked.connect(self.open_video_player);actions.addWidget(self.miniBtn)
-        self.ytBtn=QPushButton();self.ytBtn.setObjectName("actionBtn");self.ytBtn.setIconSize(QSize(20,20));self.ytBtn.setToolTip("Ver vídeo en YouTube");self.ytBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.ytBtn.clicked.connect(self.open_current_on_youtube);actions.addWidget(self.ytBtn)
-        self.lyricsBtn=QPushButton();self.lyricsBtn.setObjectName("actionBtn");self.lyricsBtn.setCheckable(True);self.lyricsBtn.setIconSize(QSize(20,20));self.lyricsBtn.setToolTip("Letras sincronizadas");self.lyricsBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.lyricsBtn.toggled.connect(self.toggle_lyrics);actions.addWidget(self.lyricsBtn)
-        actions.addStretch();ph.addLayout(actions)
-        buttons=QHBoxLayout();buttons.setSpacing(14);buttons.addStretch()
-        self.shuffleBtn=QPushButton();self.shuffleBtn.setObjectName("playerToggleBtn");self.shuffleBtn.setIconSize(QSize(19,19));self.shuffleBtn.setCheckable(True);self.shuffleBtn.setToolTip("Aleatorio");self.shuffleBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.shuffleBtn.toggled.connect(self._set_shuffle);buttons.addWidget(self.shuffleBtn)
-        self.prevBtn=QPushButton();self.prevBtn.setObjectName("playerNavBtn");self.prevBtn.setIconSize(QSize(22,22));self.prevBtn.setToolTip("Anterior");self.prevBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.prevBtn.clicked.connect(self.prev);buttons.addWidget(self.prevBtn)
-        self.play=MaterialPlayButton();self.play.setObjectName("play");self.play.setToolTip("Reproducir / pausar");self.play.clicked.connect(self.toggle);buttons.addWidget(self.play)
-        self.nextBtn=QPushButton();self.nextBtn.setObjectName("playerNavBtn");self.nextBtn.setIconSize(QSize(22,22));self.nextBtn.setToolTip("Siguiente");self.nextBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.nextBtn.clicked.connect(self.next);buttons.addWidget(self.nextBtn)
-        self.repeatBtn=QPushButton();self.repeatBtn.setObjectName("playerToggleBtn");self.repeatBtn.setIconSize(QSize(19,19));self.repeatBtn.setCheckable(True);self.repeatBtn.setToolTip("Repetir");self.repeatBtn.setCursor(Qt.CursorShape.PointingHandCursor);self.repeatBtn.toggled.connect(self._set_repeat);buttons.addWidget(self.repeatBtn)
-        buttons.addStretch();ph.addLayout(buttons)
+        self.nowArtist.setWordWrap(True); self.nowArtist.setAlignment(Qt.AlignmentFlag.AlignCenter); ph.addWidget(self.nowArtist)
+        self.formatLabel=QLabel("LOCAL AUDIO"); self.formatLabel.setObjectName("formatReadout")
+        self.formatLabel.setAlignment(Qt.AlignmentFlag.AlignCenter); ph.addWidget(self.formatLabel)
+        self.qualityBadge=QLabel("Sakukelly · Hi-Res"); self.qualityBadge.setObjectName("qualityBadge")
+        ph.addWidget(self.qualityBadge,0,Qt.AlignmentFlag.AlignHCenter)
+        actions=QHBoxLayout(); actions.setSpacing(10); actions.addStretch()
+        self.favBtn=QPushButton(); self.favBtn.setObjectName("actionBtn"); self.favBtn.setIconSize(QSize(20,20)); self.favBtn.setToolTip("Favorito"); self.favBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.favBtn.clicked.connect(self.favorite); actions.addWidget(self.favBtn)
+        self.lyricsBtn=QPushButton(); self.lyricsBtn.setObjectName("actionBtn"); self.lyricsBtn.setCheckable(True); self.lyricsBtn.setIconSize(QSize(20,20)); self.lyricsBtn.setToolTip("Letras sincronizadas (Ctrl+L)"); self.lyricsBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.lyricsBtn.toggled.connect(self.toggle_lyrics); actions.addWidget(self.lyricsBtn)
+        self.sleepBtn=QPushButton("☾"); self.sleepBtn.setObjectName("actionBtn"); self.sleepBtn.setToolTip("Temporizador de apagado (Sleep Timer)"); self.sleepBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.sleepBtn.clicked.connect(self.show_sleep_timer_menu); actions.addWidget(self.sleepBtn)
+        self.miniBtn=QPushButton("⧉"); self.miniBtn.setObjectName("actionBtn"); self.miniBtn.setToolTip("Abrir Mini Player flotante"); self.miniBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.miniBtn.clicked.connect(self.open_mini_player); actions.addWidget(self.miniBtn)
+        self.infoBtn=QPushButton("ⓘ"); self.infoBtn.setObjectName("actionBtn"); self.infoBtn.setToolTip("Información y metadatos"); self.infoBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.infoBtn.clicked.connect(self.show_track_info); actions.addWidget(self.infoBtn)
+        actions.addStretch(); ph.addLayout(actions)
+        buttons=QHBoxLayout(); buttons.setSpacing(12); buttons.addStretch()
+        self.shuffleBtn=QPushButton(); self.shuffleBtn.setObjectName("playerToggleBtn"); self.shuffleBtn.setIconSize(QSize(19,19)); self.shuffleBtn.setCheckable(True); self.shuffleBtn.setToolTip("Aleatorio"); self.shuffleBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.shuffleBtn.toggled.connect(self._set_shuffle); buttons.addWidget(self.shuffleBtn)
+        self.prevBtn=QPushButton(); self.prevBtn.setObjectName("playerNavBtn"); self.prevBtn.setIconSize(QSize(22,22)); self.prevBtn.setToolTip("Anterior"); self.prevBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.prevBtn.clicked.connect(self.prev); buttons.addWidget(self.prevBtn)
+        self.play=RechordPlayButton(); self.play.setObjectName("play"); self.play.setToolTip("Reproducir / pausar"); self.play.clicked.connect(self.toggle); buttons.addWidget(self.play)
+        self.nextBtn=QPushButton(); self.nextBtn.setObjectName("playerNavBtn"); self.nextBtn.setIconSize(QSize(22,22)); self.nextBtn.setToolTip("Siguiente"); self.nextBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.nextBtn.clicked.connect(self.next); buttons.addWidget(self.nextBtn)
+        self.repeatBtn=QPushButton(); self.repeatBtn.setObjectName("playerToggleBtn"); self.repeatBtn.setIconSize(QSize(19,19)); self.repeatBtn.setCheckable(True); self.repeatBtn.setToolTip("Repetir"); self.repeatBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.repeatBtn.toggled.connect(self._set_repeat); buttons.addWidget(self.repeatBtn)
+        buttons.addStretch(); ph.addLayout(buttons)
         timeline=QHBoxLayout();timeline.setSpacing(10);self.tm=QLabel("0:00");self.tm.setObjectName("playerTime");timeline.addWidget(self.tm)
         self.sl=QSlider(Qt.Orientation.Horizontal);self.sl.setCursor(Qt.CursorShape.PointingHandCursor);self.sl.sliderMoved.connect(self.p.setPosition);timeline.addWidget(self.sl,1)
         self.tt=QLabel("0:00");self.tt.setObjectName("playerTime");timeline.addWidget(self.tt);ph.addLayout(timeline)
@@ -244,6 +236,11 @@ class Win(QMainWindow):
         self.tray=None
         self._scrobbleFlushTimer=QTimer(self); self._scrobbleFlushTimer.setInterval(90000); self._scrobbleFlushTimer.timeout.connect(self.flush_scrobble_queue); self._scrobbleFlushTimer.start()
         self._lyrics_timer=QTimer(self); self._lyrics_timer.setInterval(33); self._lyrics_timer.timeout.connect(self._tick_lyrics_smooth); self._lyrics_timer.start()
+        self._sleep_timer=QTimer(self); self._sleep_timer.setSingleShot(True); self._sleep_timer.timeout.connect(self._on_sleep_timeout)
+        self._sleep_end_of_track=False
+        self._mini_player=None
+        self._scanning=False
+        self._setup_shortcuts()
         self.apply_theme(self.theme, save=False); self.nav("Inicio"); QTimer.singleShot(350,self.restore_session)
         # Barrido automático de carátulas faltantes en segundo plano, unos
         # segundos después de abrir, para no competir con el arranque.
@@ -255,7 +252,12 @@ class Win(QMainWindow):
     def load_settings(self):
         try:
             data=json.loads(SETTINGS_FILE.read_text())
-            self.theme=data.get("theme","metro")
+            self.theme=data.get("theme","rechord")
+            self.bg_blur=int(data.get("bg_blur",75))
+            self.ui_opacity=float(data.get("ui_opacity",0.88))
+            self.bg_contrast=float(data.get("bg_contrast",0.80))
+            self.player_skin=str(data.get("player_skin","vinyl"))
+            self.vinyl_finish=str(data.get("vinyl_finish","artwork"))
             self.eq_values=data.get("eq",[0,0,0,0,0,0,0,0]); self.wallpaper=data.get("wallpaper",""); self.crossfade=data.get("crossfade",True); self.crossfade_ms=int(data.get("crossfade_ms",4000)); self.gapless=data.get("gapless",False)
             self.replaygain=data.get("replaygain",False)
             self.skip_silence=bool(data.get("skip_silence",False))
@@ -269,7 +271,8 @@ class Win(QMainWindow):
             self.lb_token=data.get("listenbrainz_token",""); self.lb_enabled=data.get("listenbrainz_enabled",False)
             self.lastfm_key=data.get("lastfm_api_key",""); self.lastfm_secret=data.get("lastfm_api_secret",""); self.lastfm_session=data.get("lastfm_session_key",""); self.lastfm_enabled=data.get("lastfm_enabled",False)
         except Exception:
-            self.theme="metro"; self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
+            self.theme="rechord"; self.bg_blur=75; self.ui_opacity=0.88; self.bg_contrast=0.80; self.player_skin="vinyl"; self.vinyl_finish="artwork"
+            self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
             self.replaygain=False; self.skip_silence=False; self.playback_tempo=1.0; self.translate_lyrics=False; self.lyrics_target_lang="es"; self.mpris_enabled=True; self.tray_enabled=False
             self.lb_token="";self.lb_enabled=False;self.lastfm_key="";self.lastfm_secret="";self.lastfm_session="";self.lastfm_enabled=False
 
@@ -288,7 +291,7 @@ class Win(QMainWindow):
             if SETTINGS_FILE.exists():
                 try:old=json.loads(SETTINGS_FILE.read_text())
                 except Exception:old={}
-            old.update({"theme":self.theme,"eq":self.eq_values,"wallpaper":self.wallpaper,"crossfade":self.crossfade,"crossfade_ms":self.crossfade_ms,"gapless":self.gapless,
+            old.update({"theme":self.theme,"bg_blur":getattr(self,"bg_blur",75),"ui_opacity":getattr(self,"ui_opacity",0.88),"bg_contrast":getattr(self,"bg_contrast",0.80),"player_skin":getattr(self,"player_skin","vinyl"),"vinyl_finish":getattr(self,"vinyl_finish","artwork"),"eq":self.eq_values,"wallpaper":self.wallpaper,"crossfade":self.crossfade,"crossfade_ms":self.crossfade_ms,"gapless":self.gapless,
                 "replaygain":self.replaygain,"skip_silence":self.skip_silence_processor.enabled,"playback_tempo":self.tempo_pitch_processor.tempo,
                 "translate_lyrics":getattr(self,"translate_lyrics",False),"lyrics_target_lang":getattr(self,"lyrics_target_lang","es"),
                 "mpris_enabled":self.mpris_enabled,"tray_enabled":self.tray_enabled,
@@ -319,16 +322,189 @@ class Win(QMainWindow):
         except Exception:pass
 
     def apply_theme(self,name,save=True):
-        self.theme=name if name in THEMES else "metro"; t=THEMES[self.theme]
-        if self.theme == "metro":
-            self.setStyleSheet(material_you_qss())
-            self._refresh_player_icons()
-            if save: self.save_settings()
-            if getattr(self,"_ambient_blur_base",None) is not None: self._refresh_ambient_tint()
-            else: self.apply_wallpaper()
-            self.populate_cards()
+        self.theme=name if name in THEMES else "rechord"
+        self.setStyleSheet(rechord_qss(
+            self.theme,
+            opacity=getattr(self,"ui_opacity",0.88),
+            contrast=getattr(self,"bg_contrast",0.80),
+        ))
+        self._refresh_player_icons()
+        if save: self.save_settings()
+        if getattr(self,"_ambient_blur_base",None) is not None: self._refresh_ambient_tint()
+        else: self.apply_wallpaper()
+        self.populate_cards()
+        return
+
+    def set_visual_prefs(self, blur=None, opacity=None, contrast=None):
+        if blur is not None:
+            self.bg_blur = max(0, min(120, int(blur)))
+            if getattr(self, "_last_cover_px", None) is not None:
+                self.update_ambient(self._last_cover_px)
+        if opacity is not None:
+            self.ui_opacity = max(0.40, min(1.0, float(opacity)))
+        if contrast is not None:
+            self.bg_contrast = max(0.35, min(0.98, float(contrast)))
+            self._refresh_ambient_tint()
+        self.apply_theme(self.theme, save=True)
+
+    def set_player_skin(self, skin: str, save: bool = True):
+        skins = {"vinyl": 0, "poster": 1}
+        s = skin if skin in skins else "vinyl"
+        self.player_skin = s
+        if hasattr(self, "skinStack"):
+            self.skinStack.setCurrentIndex(skins[s])
+        if save:
+            self.save_settings()
+            self.statusBar().showMessage(f"Estilo de carátula: {s.upper()}", 2000)
+
+    def cycle_player_skin(self):
+        order = ["vinyl", "poster"]
+        cur = getattr(self, "player_skin", "vinyl")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "vinyl"
+        self.set_player_skin(nxt, save=True)
+
+    def set_vinyl_finish(self, finish: str):
+        self.vinyl_finish = finish
+        if hasattr(self, "vinyl"):
+            self.vinyl.set_finish(finish)
+            self._apply_vinyl_panel_tint(self.vinyl.dominant_color())
+        self.save_settings()
+        self.statusBar().showMessage(f"Acabado de vinilo: {finish}", 2000)
+
+    def _setup_shortcuts(self):
+        QShortcut(QKeySequence("Space"), self, activated=self._shortcut_toggle_play)
+        QShortcut(QKeySequence("Ctrl+Right"), self, activated=self.next)
+        QShortcut(QKeySequence("Ctrl+Left"), self, activated=self.prev)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: self.search.setFocus())
+        QShortcut(QKeySequence("Ctrl+L"), self, activated=lambda: self.lyricsBtn.toggle())
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.open_queue_panel)
+        QShortcut(QKeySequence("M"), self, activated=self._toggle_mute)
+
+    def _shortcut_toggle_play(self):
+        if self.search.hasFocus():
             return
-        ar,ag,ab=hex_to_rgb(t['accent']); a2r,a2g,a2b=hex_to_rgb(t['accent2'])
+        self.toggle()
+
+    def _toggle_mute(self):
+        if self.search.hasFocus():
+            return
+        cur = self.au.isMuted()
+        self.au.setMuted(not cur)
+        self.statusBar().showMessage("Silenciado" if not cur else "Sonido activado", 1800)
+
+    def show_sleep_timer_menu(self):
+        m = QMenu(self)
+        for mins in (15, 30, 45, 60):
+            act = m.addAction(f"Apagar en {mins} minutos")
+            act.triggered.connect(lambda _=False, x=mins: self._start_sleep_timer(x))
+        eot = m.addAction("Al terminar la pista actual")
+        eot.triggered.connect(self._set_sleep_end_of_track)
+        off = m.addAction("Desactivar temporizador")
+        off.triggered.connect(self._cancel_sleep_timer)
+        m.exec(self.sleepBtn.mapToGlobal(self.sleepBtn.rect().bottomLeft()))
+
+    def _start_sleep_timer(self, minutes: int):
+        self._sleep_end_of_track = False
+        self._sleep_timer.start(int(minutes) * 60 * 1000)
+        self.statusBar().showMessage(f"Sleep Timer activado: {minutes} min", 3000)
+
+    def _set_sleep_end_of_track(self):
+        self._sleep_timer.stop()
+        self._sleep_end_of_track = True
+        self.statusBar().showMessage("Se pausará al terminar la pista actual", 3000)
+
+    def _cancel_sleep_timer(self):
+        self._sleep_timer.stop()
+        self._sleep_end_of_track = False
+        self.statusBar().showMessage("Sleep Timer desactivado", 2500)
+
+    def _on_sleep_timeout(self):
+        self._sleep_end_of_track = False
+        self.p.pause()
+        self.statusBar().showMessage("Sleep Timer finalizado · reproducción pausada", 5000)
+
+    def open_mini_player(self):
+        if self._mini_player is None:
+            self._mini_player = MiniFloatingPlayer(self)
+        self._mini_player.refresh()
+        self._mini_player.show()
+        self._mini_player.raise_()
+
+    def import_playlist_file(self):
+        f, _ = QFileDialog.getOpenFileName(
+            self, "Importar lista local", "", "Listas de reproducción (*.m3u *.m3u8 *.pls *.cue);;Todos (*)"
+        )
+        if not f:
+            return
+        p = Path(f)
+        base_dir = p.parent
+        found = []
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            for raw in text.splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.lower().startswith("file="):
+                    line = line.split("=", 1)[1].strip()
+                elif line.upper().startswith("FILE "):
+                    m = re.search(r'"([^"]+)"', line)
+                    if not m:
+                        continue
+                    line = m.group(1)
+                cand = Path(line)
+                if not cand.is_absolute():
+                    cand = base_dir / cand
+                if cand.exists() and cand.suffix.lower() in EXT:
+                    found.append(str(cand))
+        except Exception as exc:
+            self.statusBar().showMessage(f"No se pudo importar la lista: {exc}", 4500)
+            return
+        if not found:
+            self.statusBar().showMessage("No se encontraron pistas locales válidas en esa lista", 4000)
+            return
+        pl_name = p.stem
+        self.d.newpl(pl_name)
+        for song_path in found:
+            self.d.addpl(pl_name, song_path)
+        self.queue.extend([("local", sp) for sp in found])
+        self.statusBar().showMessage(f"Lista '{pl_name}' importada ({len(found)} pistas añadidas a la cola)", 4500)
+
+    def export_lyric_share_card(self):
+        if not self.local_current:
+            self.statusBar().showMessage("Reproduce una canción primero", 2500)
+            return
+        idx = getattr(self, "_lyrics_current_idx", -1)
+        lines = getattr(self, "_lyrics_lines", [])
+        text = ""
+        if 0 <= idx < len(lines):
+            item = lines[idx]
+            text = item[1] if isinstance(item, (list, tuple)) and len(item) >= 2 else str(item)
+        if not text:
+            text = f"{self.local_current.get('title','')} — {self.local_current.get('artist','')}"
+        out_dir = Path.home() / "Imágenes" / "SakukellyMusic"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        safe_title = re.sub(r"[^A-Za-z0-9_-]+", "_", self.local_current.get("title", "lyric"))[:40]
+        out_file = out_dir / f"{safe_title}_{int(time.time())}.png"
+        t = THEMES.get(self.theme, THEMES["rechord"])
+        card = QPixmap(800, 420)
+        card.fill(QColor(t["deep"]))
+        pt = QPainter(card)
+        pt.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pt.setPen(QColor(t["accent"]))
+        pt.drawRoundedRect(18, 18, 764, 384, 24, 24)
+        f = pt.font(); f.setPointSize(24); f.setBold(True); pt.setFont(f)
+        pt.setPen(QColor(t["text"]))
+        pt.drawText(60, 80, 680, 210, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, text)
+        f.setPointSize(13); f.setBold(False); pt.setFont(f)
+        pt.setPen(QColor(t["dim"]))
+        pt.drawText(60, 310, 680, 40, Qt.AlignmentFlag.AlignCenter,
+                    f"{self.local_current.get('title','')}  •  {self.local_current.get('artist','')}  —  Sakukelly Music")
+        pt.end()
+        card.save(str(out_file), "PNG")
+        self.statusBar().showMessage(f"Tarjeta guardada en {out_file}", 5000)
+
+    def _legacy_unused_theme(self, t, ar, ag, ab, a2r, a2g, a2b):
         self.setStyleSheet(f"""
         QWidget#base{{background:qradialgradient(cx:.5,cy:-.05,radius:1.15,fx:.5,fy:-.05,stop:0 {t['mid']},stop:.55 {t['deep']},stop:1 {t['deep']});color:{t['text']};font-family:'Inter','SF Pro Display','Segoe UI Variable','Segoe UI',-apple-system,'Ubuntu','Cantarell','Noto Sans',sans-serif;font-size:14px}}
         QWidget{{color:{t['text']};selection-background-color:rgba({ar},{ag},{ab},.55)}}
@@ -409,13 +585,19 @@ class Win(QMainWindow):
     def _update_play_icon(self, s=None):
         if s is None:
             s = self.p.playbackState()
-        t = THEMES.get(self.theme, THEMES["noche"])
+        t = THEMES.get(self.theme, THEMES["rechord"])
         is_playing = (s == QMediaPlayer.PlaybackState.PlayingState)
-        if isinstance(self.play, MaterialPlayButton):
+        if isinstance(self.play, RechordPlayButton):
             self.play.set_theme_colors(t["accent"], t["accent2"])
             self.play.set_playing_state(is_playing)
         else:
             self.play.setIcon(get_icon("pause" if is_playing else "play", t["deep"], size=36))
+        if hasattr(self, "vinyl"):
+            self.vinyl.set_playing_state(is_playing)
+        if hasattr(self, "tape"):
+            self.tape.set_playing_state(is_playing)
+        if getattr(self, "_mini_player", None) and self._mini_player.isVisible():
+            self._mini_player.refresh()
 
     def update_fav_btn(self):
         if not hasattr(self, "favBtn"):
@@ -431,21 +613,14 @@ class Win(QMainWindow):
             self.favBtn.setToolTip("Añadir a favoritos")
 
     def _refresh_player_icons(self):
-        t = THEMES.get(self.theme, THEMES["noche"])
-        if self.theme == "metro":
-            # Material You: iconos sobre superficie y acento primario tonal.
-            icon_color = M3["on_surface"]
-            accent_color = M3["primary"]
+        t = THEMES.get(self.theme, THEMES["rechord"])
+        if self.theme in ("rechord", "amoled", "mono"):
+            icon_color = RECHORD["on_surface"]
+            accent_color = RECHORD["primary"]
         else:
-            icon_color = t.get("text", "#f2f3fb")
-            accent_color = t.get("accent2", "#33e0ff")
+            icon_color = t.get("text", "#FFFFFF")
+            accent_color = t.get("accent", "#FFFFFF")
 
-        if hasattr(self, "dlBtn"):
-            self.dlBtn.setIcon(get_icon("download", icon_color, 24))
-        if hasattr(self, "miniBtn"):
-            self.miniBtn.setIcon(get_icon("miniplayer", icon_color, 24))
-        if hasattr(self, "ytBtn"):
-            self.ytBtn.setIcon(get_icon("youtube", icon_color, 24))
         if hasattr(self, "lyricsBtn"):
             self.lyricsBtn.setIcon(get_icon("lyrics", icon_color, 24, active_color_hex=accent_color))
 
@@ -481,13 +656,75 @@ class Win(QMainWindow):
         self.nowArtist.setText(str(artist or ""))
         self.nowArtist.setVisible(bool(artist))
 
+    def _update_format_readout(self, path):
+        """Muestra formato real + puntuación de fidelidad audiófila (0–100)."""
+        if not hasattr(self, "formatLabel"):
+            return
+        if not path or not Path(path).exists():
+            self.formatLabel.setText("LOCAL AUDIO")
+            if hasattr(self, "qualityBadge"):
+                self.qualityBadge.setText("Sakukelly · Local")
+            return
+        ext = Path(path).suffix.lstrip(".").upper() or "AUDIO"
+        parts = [ext]
+        score = 60
+        is_lossless = ext in ("FLAC", "WAV", "ALAC", "AIFF", "AIF", "APE")
+        if is_lossless:
+            score = 86
+        badge = "Lossless" if is_lossless else "High Quality"
+        try:
+            a = MF(path) if MF else None
+            info = getattr(a, "info", None) if a else None
+            if info:
+                bps = getattr(info, "bits_per_sample", None)
+                if bps:
+                    parts.append(f"{bps}-bit")
+                    if bps >= 24: score += 7
+                sr = getattr(info, "sample_rate", None)
+                if sr:
+                    parts.append(f"{sr / 1000.0:.1f} kHz")
+                    if sr >= 96000: score += 7
+                    elif sr > 48000: score += 5
+                    elif sr >= 44100: score += 2
+                br = getattr(info, "bitrate", None)
+                if br and not is_lossless:
+                    kbps = int(round(br / 1000))
+                    parts.append(f"{kbps} kbps")
+                    score = min(84, 52 + kbps // 12)
+                ch = getattr(info, "channels", None)
+                if ch == 2:
+                    parts.append("Stereo")
+                elif ch == 1:
+                    parts.append("Mono")
+                if is_lossless and sr and sr > 48000:
+                    badge = "Hi-Res Lossless"
+        except Exception:
+            pass
+        score = max(40, min(100, score))
+        self.formatLabel.setText(" · ".join(parts))
+        if hasattr(self, "qualityBadge"):
+            self.qualityBadge.setText(f"{badge} · {score}/100")
+
+    def _apply_vinyl_panel_tint(self, color: QColor):
+        if not hasattr(self, "playerFrame"):
+            return
+        t = THEMES.get(self.theme, THEMES["rechord"])
+        top = color.darker(190).name()
+        mid = color.darker(320).name()
+        self.playerFrame.setStyleSheet(
+            f"#player {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {top}, stop:0.55 {mid}, stop:1 {t['deep']}); border-left:1px solid {t['border']}; }}"
+        )
+        if hasattr(self, "wave"):
+            self.wave.set_accent(QColor(t["accent"]) if self.theme != "rechord" else color.lighter(195))
+
     def set_cover(self,px,placeholder="♪"):
-        """Punto único para actualizar la carátula grande del reproductor.
-        Si la imagen es válida, también refresca el fondo ambiental difuminado."""
         valid=px is not None and not px.isNull()
-        pm=cover_pixmap(px,300,26) if valid else QPixmap()
-        self.cover.setPixmap(pm)
-        self.cover.setText("" if valid else placeholder)
+        self._last_cover_px = px if valid else None
+        for w in ("vinyl", "poster", "tape"):
+            if hasattr(self, w):
+                getattr(self, w).set_pixmap(px if valid else None)
+        if hasattr(self, "vinyl"):
+            self._apply_vinyl_panel_tint(self.vinyl.dominant_color())
         if valid:
             self.update_ambient(px)
             try:px.scaled(300,300,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation).save(str(MPRIS_ART_CACHE),"PNG")
@@ -497,24 +734,21 @@ class Win(QMainWindow):
             except Exception:pass
 
     def update_ambient(self,px):
-        """Genera (una vez, en memoria) la versión difuminada de la carátula
-        actual y la deja lista para pintarse teñida con el color del tema."""
         try:
-            blurred=blurred_pixmap(px,radius=85,target_size=QSize(720,720))
+            radius = max(0, min(120, int(getattr(self, "bg_blur", 75))))
+            blurred=blurred_pixmap(px,radius=max(1, radius),target_size=QSize(720,720)) if radius > 0 else px.scaled(QSize(720,720),Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation)
             if blurred.isNull():return
             self._ambient_blur_base=blurred
             self._refresh_ambient_tint()
         except Exception:pass
 
     def _refresh_ambient_tint(self):
-        """Re-tiñe el desenfoque en caché con el color 'deep' del tema activo
-        y lo aplica. Barato (sin volver a difuminar), así que puede llamarse
-        también al cambiar de tema."""
         base=getattr(self,"_ambient_blur_base",None)
         if base is None or base.isNull():return
         try:
-            tinted=QPixmap(base);t=THEMES.get(self.theme,THEMES["noche"])
-            tint=QColor(t["deep"]);tint.setAlpha(178)
+            tinted=QPixmap(base);t=THEMES.get(self.theme,THEMES["rechord"])
+            contrast = max(0.35, min(0.98, float(getattr(self, "bg_contrast", 0.80))))
+            tint=QColor(t["deep"]);tint.setAlpha(int(contrast * 255))
             pt=QPainter(tinted);pt.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
             pt.fillRect(tinted.rect(),tint);pt.end()
             tinted.save(str(AMBIENT_CACHE),"PNG");self._has_ambient=True
@@ -557,29 +791,50 @@ class Win(QMainWindow):
         SettingsDialog(self).exec()
 
     def folder(self):
+        if getattr(self, "_scanning", False):
+            return
         f=QFileDialog.getExistingDirectory(self,"Selecciona tu carpeta de música")
         if f:
+            self._scanning=True
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try: n=self.d.scan(f)
-            finally: QApplication.restoreOverrideCursor()
-            self.folderText.setText(f); self.refresh(); self.populate_cards()
-            self.statusBar().showMessage(f"Escaneo completado: {n} archivos",4500)
-            QTimer.singleShot(1200,self.start_cover_backfill)
+            try:
+                n=self.d.scan(f)
+                self.folderText.setText(f)
+                self.statusBar().showMessage(f"Escaneo completado: {n} archivos",4500)
+            except Exception as exc:
+                self.statusBar().showMessage(f"Error al escanear: {exc}",6000)
+            finally:
+                QApplication.restoreOverrideCursor()
+                self._scanning=False
+            self.refresh(); self.populate_cards()
+            QTimer.singleShot(1500,self.start_cover_backfill)
 
     def rescan(self):
-        fs=[x[0] for x in self.d.c.execute("SELECT path FROM folders")]; n=0
+        if getattr(self, "_scanning", False):
+            self.statusBar().showMessage("Ya hay un escaneo en curso…",2000)
+            return
+        self._scanning=True
+        n=0
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
+            fs=[x[0] for x in self.d.c.execute("SELECT path FROM folders").fetchall()]
             for f in fs:
-                if Path(f).exists(): n+=self.d.scan(f)
-        finally: QApplication.restoreOverrideCursor()
-        self.refresh(); self.populate_cards(); self.statusBar().showMessage(f"Biblioteca actualizada: {n} archivos revisados",4500)
-        QTimer.singleShot(1200,self.start_cover_backfill)
+                if f and Path(f).exists():
+                    n+=self.d.scan(f)
+            self.statusBar().showMessage(f"Biblioteca actualizada: {n} archivos revisados",4500)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Error al reescanear: {exc}",6000)
+        finally:
+            QApplication.restoreOverrideCursor()
+            self._scanning=False
+        self.refresh(); self.populate_cards()
+        QTimer.singleShot(1500,self.start_cover_backfill)
 
 
     # ============================================================
     # SPOTIFY PANEL  (Liquid Glass Design)
     # ============================================================
+
     def _build_spotify_panel(self, parent_layout):
         """Panel Spotify con estética Liquid Glass. Se muestra/oculta al cambiar sección."""
         panel = QWidget(); panel.setObjectName("spotifyPanel"); panel.hide()
@@ -589,29 +844,27 @@ class Win(QMainWindow):
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}"
-                             "QScrollBar:vertical{width:5px;background:transparent;}"
-                             "QScrollBar::handle:vertical{background:rgba(255,255,255,0.18);border-radius:3px;}"
+        scroll.setStyleSheet("QScrollArea{background:rgba(6,10,14,0.78);border:1px solid rgba(255,255,255,0.12);border-radius:18px;}"
+                             "QScrollBar:vertical{width:6px;background:transparent;}"
+                             "QScrollBar::handle:vertical{background:rgba(255,255,255,0.28);border-radius:3px;}"
                              "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}")
 
         inner = QWidget(); inner.setStyleSheet("background:transparent;")
-        iv = QVBoxLayout(inner); iv.setContentsMargins(20, 14, 20, 36); iv.setSpacing(16)
+        iv = QVBoxLayout(inner); iv.setContentsMargins(20, 18, 20, 28); iv.setSpacing(14)
 
-        # ─── Estilos Liquid Glass ────────────────────────────────
-        LG_CARD = ("QFrame{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
-                   "stop:0 rgba(255,255,255,0.11),stop:0.6 rgba(255,255,255,0.07),stop:1 rgba(255,255,255,0.04));"
-                   "border:1.5px solid rgba(255,255,255,0.20);border-radius:20px;}"
-                   "QFrame:hover{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
-                   "stop:0 rgba(255,255,255,0.18),stop:1 rgba(255,255,255,0.08));"
-                   "border:1.5px solid rgba(255,255,255,0.36);}")
-        LG_TITLE   = "font-size:17px;font-weight:800;color:#ffffff;letter-spacing:0.2px;background:transparent;border:none;"
-        LG_EYE     = "font-size:10px;font-weight:700;letter-spacing:2.5px;color:rgba(255,255,255,0.45);background:transparent;border:none;"
-        LG_DESC    = "font-size:12px;color:rgba(255,255,255,0.58);font-weight:400;background:transparent;border:none;"
-        LG_URL     = "font-size:10px;color:rgba(255,255,255,0.35);background:transparent;border:none;"
-        LG_INPUT   = ("QLineEdit{background:rgba(255,255,255,0.08);border:1.5px solid rgba(255,255,255,0.18);"
-                      "border-radius:14px;padding:0 16px;font-size:13px;color:#fff;}"
-                      "QLineEdit:focus{background:rgba(255,255,255,0.12);border:1.5px solid rgba(255,255,255,0.36);}"
-                      "QLineEdit::placeholder{color:rgba(255,255,255,0.35);}")
+        # ─── Estilos de Alto Contraste (Minimalista y Legible) ───
+        LG_CARD = ("QFrame{background:rgba(14,18,22,0.92);"
+                   "border:1px solid rgba(255,255,255,0.14);border-radius:16px;}"
+                   "QFrame:hover{background:rgba(20,26,32,0.96);"
+                   "border:1px solid rgba(29,185,84,0.55);}")
+        LG_TITLE   = "font-size:17px;font-weight:800;color:#FFFFFF;letter-spacing:0.1px;background:transparent;border:none;"
+        LG_EYE     = "font-size:10px;font-weight:700;letter-spacing:2.0px;color:#A1A1AA;background:transparent;border:none;"
+        LG_DESC    = "font-size:12.5px;color:#E4E4E7;font-weight:400;background:transparent;border:none;"
+        LG_URL     = "font-size:10.5px;color:#9CA3AF;background:transparent;border:none;"
+        LG_INPUT   = ("QLineEdit{background:rgba(14,18,22,0.94);border:1.5px solid rgba(255,255,255,0.22);"
+                      "border-radius:14px;padding:0 16px;font-size:13.5px;color:#FFFFFF;}"
+                      "QLineEdit:focus{background:rgba(20,26,32,0.98);border:1.5px solid #1DB954;}"
+                      "QLineEdit::placeholder{color:#A1A1AA;}")
 
         def lg_btn(label, color):
             b = QPushButton(label)
@@ -619,13 +872,12 @@ class Win(QMainWindow):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             r,g,bl = int(color[1:3],16), int(color[3:5],16), int(color[5:7],16)
             b.setStyleSheet(
-                f"QPushButton{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,"
-                f"stop:0 rgba({r},{g},{bl},210),stop:1 rgba({r},{g},{bl},140));"
-                f"color:#fff;font-size:13px;font-weight:700;"
-                f"border:1.5px solid rgba({r},{g},{bl},200);border-radius:12px;padding:0 18px;}}"
+                f"QPushButton{{background:rgba({r},{g},{bl},235);"
+                f"color:#FFFFFF;font-size:13px;font-weight:700;"
+                f"border:1px solid rgba(255,255,255,0.18);border-radius:12px;padding:0 18px;}}"
                 f"QPushButton:hover{{background:rgba({r},{g},{bl},255);"
-                f"border:1.5px solid rgba(255,255,255,0.55);color:#fff;}}"
-                f"QPushButton:pressed{{background:rgba({r},{g},{bl},180);}}"
+                f"border:1px solid rgba(255,255,255,0.55);color:#FFFFFF;}}"
+                f"QPushButton:pressed{{background:rgba({r},{g},{bl},200);}}"
             )
             return b
 
@@ -634,13 +886,13 @@ class Win(QMainWindow):
         self.spotifyInput = QLineEdit()
         self.spotifyInput.setStyleSheet(LG_INPUT)
         self.spotifyInput.setPlaceholderText("✦  Pega tu enlace de Spotify — playlist, álbum, artista o canción…")
-        self.spotifyInput.setMinimumHeight(48)
+        self.spotifyInput.setMinimumHeight(46)
         self.spotifyInput.textChanged.connect(self._on_spotify_input_changed)
         inputRow.addWidget(self.spotifyInput, 1)
-        clrBtn = QPushButton("✕"); clrBtn.setFixedSize(44, 44)
-        clrBtn.setStyleSheet("QPushButton{background:rgba(255,255,255,0.08);border:1.5px solid rgba(255,255,255,0.15);"
-                             "border-radius:14px;color:rgba(255,255,255,0.60);font-size:14px;font-weight:700;}"
-                             "QPushButton:hover{background:rgba(255,80,80,0.25);border:1.5px solid rgba(255,80,80,0.50);color:#fff;}")
+        clrBtn = QPushButton("✕"); clrBtn.setFixedSize(46, 46)
+        clrBtn.setStyleSheet("QPushButton{background:rgba(14,18,22,0.94);border:1.5px solid rgba(255,255,255,0.20);"
+                             "border-radius:14px;color:#E4E4E7;font-size:14px;font-weight:700;}"
+                             "QPushButton:hover{background:rgba(220,38,38,0.80);border:1.5px solid rgba(255,120,120,0.70);color:#FFFFFF;}")
         clrBtn.clicked.connect(lambda: self.spotifyInput.clear())
         inputRow.addWidget(clrBtn)
         iv.addLayout(inputRow)
@@ -776,6 +1028,7 @@ class Win(QMainWindow):
             self.spotifyDetectLabel.setStyleSheet("color:rgba(29,185,84,0.95);font-size:12px;font-weight:700;")
         self.spotifyDetectLabel.setVisible(True)
 
+
     def _spotify_open_service(self, base_url, service_name):
         url = self.spotifyInput.text().strip() if hasattr(self,"spotifyInput") else ""
         import re, urllib.parse
@@ -790,6 +1043,7 @@ class Win(QMainWindow):
         QDesktopServices.openUrl(QUrl(final))
         self.statusBar().showMessage(f"Abriendo {service_name} en tu navegador…", 3000)
 
+
     def _show_spotify_panel(self):
         if not hasattr(self,"spotifyPanel"):return
         # hide list / hero / cards / lyrics
@@ -800,31 +1054,31 @@ class Win(QMainWindow):
             self.lyricsPanel.hide()
         self.spotifyPanel.show()
 
+
+
+
+
+
+
     def nav(self,n):
         if getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible():
             self.lyricsPanel.hide();self.section.show();self.list.show();self.lyricsBtn.setChecked(False)
         if hasattr(self,"spotifyPanel") and self.spotifyPanel.isVisible():
             self.spotifyPanel.hide();self.section.show();self.list.show()
         self.view=n; self.filter=None
-        self.stream_search_timer.stop()
         if n!="Carpetas": self.currentFolder=None
         self.search.blockSignals(True); self.search.clear(); self.search.blockSignals(False)
-        self.heading.setText("Para ti" if n=="Inicio" else ("YouTube · Streaming" if n=="Streaming" else ("Spotify · Descargador" if n=="Spotify" else n)))
+        self.heading.setText("Para ti" if n=="Inicio" else ("Spotify · Descargador" if n=="Spotify" else n))
         self.hero.setVisible(n in ("Inicio","Canciones","Carpetas"))
         self.cards.setVisible(n in ("Inicio","Álbumes","Artistas","Géneros"))
-        if hasattr(self,"spotifyPanel"):self.spotifyPanel.setVisible(n=="Spotify")
-        self.populate_cards()
-        if n=="Streaming":
-            self.cards.hide(); self.list.clear(); self.rows=[]; self.stream_rows=[]
-            self.section.setText("Busca canciones, artistas o álbumes")
-            it=QListWidgetItem("Escribe en el buscador superior para escuchar música desde YouTube\nLa descarga está disponible para contenido que tengas derecho a guardar.")
-            it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it); return
+        if hasattr(self,"spotifyPanel"):
+            self.spotifyPanel.setVisible(n=="Spotify")
         if n=="Spotify":
-            self.cards.hide(); self.list.clear(); self.rows=[]; self.stream_rows=[]
-            self.heading.setText("Spotify · Descargador")
+            self.cards.hide(); self.list.clear(); self.rows=[]
             self.section.setText("Detecta tu enlace de Spotify y elige el servicio de descarga")
             self._show_spotify_panel()
             return
+        self.populate_cards()
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove if n=="Cola" else QAbstractItemView.DragDropMode.NoDragDrop)
         if n=="Cola":
             self.cards.hide(); self.rows=[]
@@ -832,16 +1086,11 @@ class Win(QMainWindow):
             self.render_queue(); return
         if n=="Recientes":
             self.cards.hide();self.rows=self.d.recent();self.section.setText("Continuar escuchando · reproducido recientemente")
-            self.list.clear();self.render_rows(self.rows);self.render_stream_rows(self.d.recent_streams(),"Streaming reciente");return
-        if n=="Descargas":
-            self.cards.hide();self.rows=[];self.heading.setText("Descargas");self.section.setText("Tu música descargada · disponible sin conexión");self.render_downloads();return
-        else:
-            self.section.setText("Descubre" if n=="Inicio" else "Tu colección")
+            self.list.clear();self.render_rows(self.rows);return
+        self.section.setText("Recientes y tu colección" if n=="Inicio" else "Tu biblioteca local")
         if n=="Estadísticas":self.show_stats()
         else:
             self.refresh()
-            if n in ("Inicio","Artistas","Álbumes","Top Picks"):
-                QTimer.singleShot(120,lambda v=n:self.load_hybrid_view(v))
 
     def populate_cards(self):
         if not hasattr(self,"cards"):return
@@ -884,119 +1133,13 @@ class Win(QMainWindow):
         views={"album":"Álbumes","artist":"Artistas","genre":"Géneros"}
         self.filter=d; self.view=views.get(d[0],self.view); self.heading.setText(d[1]); self.cards.hide(); self.refresh()
 
-    def _hybrid_seed(self,view):
-        rows=self.d.songs()
-        fav=[r for r in rows if r[7]]
-        rated=sorted(rows,key=lambda r:(r[8],r[7]),reverse=True)
-        src=fav[:20]+rated[:20]+rows[:20]
-        artists=[]
-        albums=[]
-        for r in src:
-            if r[2] and r[2]!="Artista desconocido" and r[2] not in artists:artists.append(r[2])
-            if r[3] and r[3]!="Álbum desconocido" and r[3] not in albums:albums.append(r[3])
-        if view=="Artistas":
-            return ((artists[0]+" artistas similares música") if artists else "artistas música popular")
-        if view=="Álbumes":
-            return ((artists[0]+" álbum canciones") if artists else "álbumes música populares")
-        if view=="Top Picks":
-            return ((" ".join(artists[:2])+" mejores canciones") if artists else "música tendencias éxitos")
-        return ((artists[0]+" mix canciones") if artists else "música recomendada tendencias")
 
-    def load_hybrid_view(self,view):
-        if self.view!=view or self.search.text().strip():return
-        if self.hybrid_process and self.hybrid_process.state()!=QProcess.ProcessState.NotRunning:
-            self.hybrid_process.kill()
-        self.hybrid_token+=1;token=self.hybrid_token
-        q=self._hybrid_seed(view)
-        p=QProcess(self);self.hybrid_process=p;p.setProgram(YTDLP)
-        p.setArguments(["--flat-playlist","--dump-single-json","--no-warnings","--no-playlist",f"ytsearch8:{q}"])
-        p.finished.connect(lambda code,status,v=view,tok=token:self._hybrid_results(p,code,v,tok))
-        p.start()
 
-    def _hybrid_results(self,p,code,view,token):
-        try:
-            if p is not self.hybrid_process or token!=self.hybrid_token or self.view!=view or self.search.text().strip():return
-        except Exception:
-            return
-        if code!=0:return
-        try:entries=(json.loads(bytes(p.readAllStandardOutput()).decode("utf-8","ignore")).get("entries") or [])
-        except Exception:return
-        found=[]
-        for e in entries:
-            vid=str(e.get("id") or "")
-            if not self._valid_video_id(vid):continue
-            r={"id":vid,"title":str(e.get("title") or "Sin título"),"artist":str(e.get("channel") or e.get("uploader") or "YouTube"),
-               "thumb":resolve_thumb(e,vid),"duration":int(e.get("duration") or 0)}
-            self.d.upsert_stream(r);found.append(r)
-        if not found:return
-        if view=="Inicio":
-            self._render_hybrid_tracks(found,"Recomendaciones para ti")
-        elif view=="Top Picks":
-            self._render_hybrid_tracks(found,"Tendencias para descubrir")
-        elif view=="Artistas":
-            self._render_hybrid_cards(found,"También podrían gustarte",artist_mode=True)
-        elif view=="Álbumes":
-            self._render_hybrid_cards(found,"Nuevos álbumes y canciones",artist_mode=False)
 
-    def load_home_trending(self):
-        if self.view!="Inicio" or self.search.text().strip():return
-        p=QProcess(self);p.setProgram(YTDLP)
-        p.setArguments(["--flat-playlist","--dump-single-json","--no-warnings","--no-playlist","ytsearch6:música tendencias éxitos"])
-        def done(code,status):
-            if code!=0 or self.view!="Inicio":return
-            try:entries=(json.loads(bytes(p.readAllStandardOutput()).decode("utf-8","ignore")).get("entries") or [])
-            except Exception:return
-            rows=[]
-            for e in entries:
-                vid=str(e.get("id") or "")
-                if not self._valid_video_id(vid):continue
-                r={"id":vid,"title":str(e.get("title") or "Sin título"),"artist":str(e.get("channel") or e.get("uploader") or "YouTube"),
-                   "thumb":resolve_thumb(e,vid),"duration":int(e.get("duration") or 0)}
-                self.d.upsert_stream(r);rows.append((vid,r["title"],r["artist"],r["thumb"],r["duration"],0))
-            if rows:self.render_stream_rows(rows,"Tendencias ahora")
-        p.finished.connect(done);p.start()
-        # Keep a reference so QProcess is not garbage-collected.
-        self._home_trending_process=p
 
-    def render_discover(self,rows,append=False):
-        if not append:self.discoverList.clear()
-        existing=set()
-        for n in range(self.discoverList.count()):
-            d=self.discoverList.item(n).data(Qt.ItemDataRole.UserRole)
-            if isinstance(d,dict):existing.add(d.get("id"))
-        for r in rows[:8]:
-            if r.get("id") in existing:continue
-            it=QListWidgetItem(f"▶  {r.get('title','')}\n    {r.get('artist','')}")
-            it.setData(Qt.ItemDataRole.UserRole,dict(r));self.discoverList.addItem(it)
 
-    def discover_activate(self,it):
-        r=it.data(Qt.ItemDataRole.UserRole)
-        if isinstance(r,dict):self.play_stream_dict(r)
 
-    def _render_hybrid_tracks(self,rows,title):
-        # Evita duplicados visuales con canciones locales del mismo título/artista.
-        local={(r[1].strip().lower(),r[2].strip().lower()) for r in self.d.songs()}
-        clean=[];seen=set()
-        for r in rows:
-            k=(r["title"].strip().lower(),r["artist"].strip().lower())
-            if k in local or r["id"] in seen:continue
-            seen.add(r["id"]);clean.append((r["id"],r["title"],r["artist"],r["thumb"],r["duration"],0))
-        if clean:self.render_stream_rows(clean,title)
 
-    def _render_hybrid_cards(self,rows,title,artist_mode=False):
-        if not hasattr(self,"cards"):return
-        seen=set()
-        for r in rows:
-            name=r["artist"] if artist_mode else r["title"]
-            if not name or name in seen:continue
-            seen.add(name)
-            px=gradient_pixmap(150,THEMES.get(self.theme,THEMES["noche"])["accent"],THEMES.get(self.theme,THEMES["noche"])["accent2"])
-            item=QListWidgetItem(QIcon(px),f"{name}\n{'YouTube · artista' if artist_mode else 'YouTube · descubrir'}")
-            item.setData(Qt.ItemDataRole.UserRole,("online_search",name))
-            self.cards.addItem(item)
-            if len(seen)>=6:break
-        if seen:
-            self.section.setText("Tu colección + "+title)
 
     def show_stats(self):
         self.list.clear();self.rows=[];total,top=self.d.stats();plays,seconds=total
@@ -1021,132 +1164,18 @@ class Win(QMainWindow):
 
     def search_changed(self):
         self.refresh()
-        q=self.search.text().strip()
-        if len(q)>=2:
-            self.stream_search_timer.start();self.deezer_timer.start()
-        else:
-            self.stream_search_timer.stop();self.deezer_timer.stop()
 
 
-    def _valid_video_id(self,vid):
-        return bool(YT_ID_RE.fullmatch(str(vid or "")))
 
-    def search_deezer(self):
-        q=self.search.text().strip()[:100]
-        if len(q)<2:return
-        # Deezer is a metadata/catalog enrichment provider here; playback remains
-        # local or YouTube. No private app code, tokens, DRM or media URLs are used.
-        from urllib.parse import quote
-        url=QUrl("https://api.deezer.com/search?q="+quote(q))
-        rep=self.net.get(QNetworkRequest(url))
-        rep.finished.connect(lambda:self._deezer_results(rep,q))
 
-    def _deezer_results(self,rep,q):
-        if q!=self.search.text().strip()[:100]:rep.deleteLater();return
-        try:data=json.loads(bytes(rep.readAll()).decode("utf-8","ignore"))
-        except Exception:data={}
-        rep.deleteLater()
-        rows=(data.get("data") or [])[:6]
-        if not rows:return
-        self._add_search_header("Deezer · catálogo")
-        for x in rows:
-            title=str(x.get("title") or "");artist=str((x.get("artist") or {}).get("name") or "")
-            album=str((x.get("album") or {}).get("title") or "");cover=str((x.get("album") or {}).get("cover_medium") or "")
-            it=QListWidgetItem(f"◇  {title}\n    {artist}  •  {album}")
-            it.setToolTip("Metadatos de Deezer · doble clic para buscar esta canción en las fuentes reproducibles")
-            it.setData(Qt.ItemDataRole.UserRole,("deezer_search",(title+" "+artist).strip(),cover))
-            self.list.addItem(it)
 
-    def search_youtube(self):
-        q=self.search.text().strip()[:120]
-        self.stream_rows=[]
-        if self.view=="Streaming":self.list.clear()
-        if len(q)<2:
-            it=QListWidgetItem("Escribe al menos 2 caracteres para buscar en YouTube"); it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it); return
-        if self.view=="Streaming":
-            self.heading.setText("Buscando en YouTube…")
-            it=QListWidgetItem("Buscando canciones…"); it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
-        else:
-            self._add_search_header("YouTube · buscando…")
-        self.youtube_searcher.search(q,limit=12)
 
-    def _on_youtube_results(self,rows):
-        if self.view=="Streaming":
-            self.list.clear(); self.heading.setText("Resultados de YouTube")
-        else:
-            # Conserva la sección local y añade la fuente online debajo.
-            for i in range(self.list.count()-1,-1,-1):
-                it=self.list.item(i)
-                if it.data(Qt.ItemDataRole.UserRole)=="youtube-header":self.list.takeItem(i)
-            it=QListWidgetItem("YouTube");it.setFlags(Qt.ItemFlag.NoItemFlags);it.setData(Qt.ItemDataRole.UserRole,"youtube-header");f=it.font();f.setBold(True);it.setFont(f);self.list.addItem(it)
-        for row in rows:
-            self.d.upsert_stream(row)
-            self.stream_rows.append(row)
-            dur=row["duration"];mm,ss=divmod(dur,60)
-            it=QListWidgetItem(f'▶  {row["title"]}\n     {row["artist"]}  •  {mm}:{ss:02d}' if dur else f'▶  {row["title"]}\n     {row["artist"]}')
-            it.setData(Qt.ItemDataRole.UserRole,("stream",len(self.stream_rows)-1)); self.list.addItem(it)
-        if not self.stream_rows:
-            it=QListWidgetItem("No encontré resultados reproducibles");it.setFlags(Qt.ItemFlag.NoItemFlags);self.list.addItem(it)
 
-    def _on_youtube_search_failed(self,msg):
-        if self.view=="Streaming":
-            self.list.clear(); self.heading.setText("Resultados de YouTube")
-        it=QListWidgetItem("No se pudo consultar YouTube. Comprueba tu conexión e inténtalo otra vez."+("\n"+msg[:180] if msg else ""))
-        it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
 
-    def play_stream(self,index):
-        if isinstance(index, dict):
-            self.play_stream_dict(index)
-            return
-        if not (0<=index<len(self.stream_rows)):return
-        self.play_stream_dict(self.stream_rows[index])
 
-    def play_stream_dict(self,row):
-        if not self._valid_video_id(row.get("id")):return
-        self.local_current=None; self.stream_current=row; self.set_now(row["title"], f'{row["artist"]} • YouTube')
-        self.statusBar().showMessage("Preparando streaming…",3000)
-        self.youtube_resolver.resolve(row)
 
-    def _on_stream_resolved(self,row,url):
-        if not self.stream_current or str(self.stream_current.get("id"))!=str(row.get("id")):return
-        self.fadeTimer.stop();self.crossfade_started=False;self._apply_output_volume()
-        self.p.stop()
-        if not url or not (url.startswith("http://") or url.startswith("https://")):
-            self.statusBar().showMessage("Fuente de streaming no válida para este vídeo.",4000)
-            return
-        self.p.setSource(QUrl(url));self.p.play();self.d.add_stream_history(row["id"]);self.update_playing_indicator()
-        self.set_now(row["title"], f'{row["artist"]} • YouTube')
-        self.set_cover(None,"◉")
-        self._load_stream_thumb(row)
-        self.statusBar().showMessage("Reproduciendo desde YouTube",2500)
-        QTimer.singleShot(2000, self._prefetch_next_stream)
 
-    def _prefetch_next_stream(self):
-        """Precarga la URL del siguiente vídeo de streaming en segundo plano para inicio instantáneo."""
-        try:
-            next_row=None
-            if self.queue:
-                entry=self.queue[0]
-                if isinstance(entry,tuple) and entry[0]=="stream":
-                    next_row=self.d.stream(entry[1])
-            elif self.stream_current and self.stream_rows:
-                cur=next((i for i,r in enumerate(self.stream_rows) if r.get("id")==self.stream_current.get("id")),-1)
-                if cur>=0 and cur+1<len(self.stream_rows):
-                    next_row=self.stream_rows[cur+1]
-            if next_row and self._valid_video_id(next_row.get("id")):
-                vid=next_row["id"]
-                from sakukelly.streaming.resolver import _STREAM_URL_CACHE, CACHE_TTL
-                import time
-                if vid not in _STREAM_URL_CACHE or (time.time()-_STREAM_URL_CACHE[vid][1]>CACHE_TTL):
-                    if not getattr(self,"_prefetch_resolver",None):
-                        from sakukelly.streaming.resolver import YouTubeStreamResolver
-                        self._prefetch_resolver=YouTubeStreamResolver(self)
-                    self._prefetch_resolver.resolve(next_row)
-        except Exception:pass
 
-    def _on_stream_resolve_failed(self,row,msg):
-        if not self.stream_current or str(self.stream_current.get("id"))!=str(row.get("id")):return
-        self.statusBar().showMessage(msg,5000)
 
     def _cover_request(self,url):
         """Crea una petición de carátula tolerante a CDN/redirects."""
@@ -1157,180 +1186,15 @@ class Win(QMainWindow):
         except Exception:pass
         return req
 
-    def _set_stream_cover(self,px,vid,cache=None):
-        """Muestra la portada solo si sigue sonando el mismo vídeo."""
-        if px is None or px.isNull():return False
-        if cache:
-            try:px.save(str(cache),"PNG")
-            except Exception:pass
-        if self.stream_current and str(self.stream_current.get("id") or "")==str(vid):
-            self.set_cover(px)
-        return True
 
-    def _load_stream_thumb(self,row):
-        # 5.10.3: prioridad solicitada: YouTube primero; Deezer solo como respaldo.
-        # Usamos una clave nueva para no reutilizar portadas antiguas de Deezer
-        # guardadas por versiones 5.10.1/5.10.2 bajo el mismo id de YouTube.
-        vid=str(row.get("id") or "").strip()
-        key=hashlib.sha1(("ytfirst-v2:"+vid).encode("utf-8","ignore")).hexdigest()
-        cache=COVER_CACHE/(key+".png")
-        if cache.exists():
-            px=QPixmap(str(cache))
-            if self._set_stream_cover(px,vid):return
-        self._load_youtube_cover(row,cache)
 
-    def _load_youtube_cover(self,row,cache):
-        """Intenta varias miniaturas oficiales de YouTube antes de usar Deezer."""
-        vid=str(row.get("id") or "").strip()
-        urls=[]
-        thumb=str(row.get("thumb") or "").strip()
-        if thumb.startswith("https://"):urls.append(thumb)
-        if self._valid_video_id(vid):
-            # maxres puede no existir; hqdefault es el respaldo más compatible.
-            urls.extend([
-                f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg",
-                f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
-            ])
-        # elimina duplicados conservando el orden
-        urls=list(dict.fromkeys(u for u in urls if u.startswith("https://")))
-        if not urls:return self._load_stream_deezer_cover(row,cache)
 
-        def attempt(pos):
-            if pos>=len(urls):return self._load_stream_deezer_cover(row,cache)
-            rep=self.net.get(self._cover_request(urls[pos]))
-            def done():
-                ok=False
-                try:
-                    if rep.error()==QNetworkReply.NetworkError.NoError:
-                        raw=bytes(rep.readAll());px=QPixmap()
-                        if px.loadFromData(raw):ok=self._set_stream_cover(px,vid,cache)
-                except Exception:pass
-                finally:rep.deleteLater()
-                if not ok:attempt(pos+1)
-            rep.finished.connect(done)
-        attempt(0)
 
-    def _load_stream_deezer_cover(self,row,cache):
-        """Respaldo: busca una portada de álbum fiable en Deezer."""
-        from urllib.parse import quote
-        from difflib import SequenceMatcher
-        vid=str(row.get("id") or "");title=str(row.get("title") or "").strip();artist=str(row.get("artist") or "").strip()
-        def norm(s):
-            s=str(s or "").lower()
-            s=re.sub(r"(?i)\b(official|music|video|audio|lyrics?|visualizer|hd|4k|remaster(?:ed)?|live)\b"," ",s)
-            s=re.sub(r"[^a-z0-9áéíóúüñ ]+"," ",s)
-            return " ".join(s.split())
-        clean_title=norm(title);clean_artist=norm(artist)
-        q=(artist+" "+clean_title).strip()[:150]
-        if not q:return
-        rep=self.net.get(self._cover_request("https://api.deezer.com/search?q="+quote(q)))
-        def meta_done():
-            url="";best_score=0.0
-            try:
-                data=json.loads(bytes(rep.readAll()).decode("utf-8","ignore"));items=(data.get("data") or [])[:12]
-                target_duration=int(row.get("duration") or 0)
-                for item in items:
-                    dz_title=norm(item.get("title_short") or item.get("title"))
-                    dz_artist=norm((item.get("artist") or {}).get("name"))
-                    title_score=SequenceMatcher(None,clean_title,dz_title).ratio() if clean_title and dz_title else 0
-                    artist_score=SequenceMatcher(None,clean_artist,dz_artist).ratio() if clean_artist and dz_artist else (0.72 if not clean_artist else 0)
-                    dur=int(item.get("duration") or 0)
-                    duration_score=1.0 if not target_duration or not dur else max(0.0,1.0-abs(target_duration-dur)/max(18.0,target_duration*0.18))
-                    score=(title_score*0.58)+(artist_score*0.30)+(duration_score*0.12)
-                    if score>best_score:
-                        album=item.get("album") or {};candidate=str(album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium") or "")
-                        if candidate.startswith("https://"):best_score=score;url=candidate
-                if best_score<0.72:url=""
-            except Exception:pass
-            rep.deleteLater()
-            if not url:return
-            img=self.net.get(self._cover_request(url))
-            def image_done():
-                try:
-                    if img.error()==QNetworkReply.NetworkError.NoError:
-                        raw=bytes(img.readAll());px=QPixmap()
-                        if px.loadFromData(raw):self._set_stream_cover(px,vid,cache)
-                except Exception:pass
-                finally:img.deleteLater()
-            img.finished.connect(image_done)
-        rep.finished.connect(meta_done)
 
-    def local_video_query(self):
-        r=self.local_current
-        if not r:return ""
-        artist=(r.get("artist") or "").strip();title=(r.get("title") or "").strip()
-        return (artist+" "+title+" official video").strip()[:160]
 
-    def find_local_video(self,force=False,callback=None):
-        r=self.local_current
-        if not r:
-            if callback:callback(None)
-            return
-        cached=self.d.local_video(r["path"])
-        if cached and not force:
-            if callback:callback(cached)
-            return
-        q=self.local_video_query()
-        if not q:
-            if callback:callback(None)
-            return
-        if getattr(self,"local_video_search",None) and self.local_video_search.state()!=QProcess.ProcessState.NotRunning:self.local_video_search.kill()
-        p=QProcess(self);self.local_video_search=p;p.setProgram(YTDLP)
-        p.setArguments(["--flat-playlist","--dump-single-json","--no-warnings","--no-playlist",f"ytsearch5:{q}"])
-        def done(code,status):
-            if p is not self.local_video_search or code!=0:
-                if callback:callback(None)
-                return
-            try:entries=(json.loads(bytes(p.readAllStandardOutput()).decode("utf-8","ignore")).get("entries") or [])
-            except Exception:entries=[]
-            best=None
-            for e in entries:
-                vid=str(e.get("id") or "")
-                if not self._valid_video_id(vid):continue
-                best={"id":vid,"title":str(e.get("title") or ""),"artist":str(e.get("channel") or e.get("uploader") or "YouTube"),"thumb":resolve_thumb(e,vid),"offset_ms":0};break
-            if best:self.d.set_local_video(r["path"],best,0)
-            if callback:callback(best)
-        p.finished.connect(done);p.start();self.statusBar().showMessage("Buscando videoclip para tu canción local…",2500)
 
-    def choose_local_video(self):
-        if not self.local_current:return
-        q,ok=QInputDialog.getText(self,"Elegir vídeo de YouTube","Buscar vídeo:",text=self.local_video_query())
-        if not ok or not q.strip():return
-        # Temporarily search with the user query and store the first result.
-        old_title=self.local_current["title"];old_artist=self.local_current["artist"]
-        self.local_current["title"]=q.strip();self.local_current["artist"]=""
-        def done(r):
-            self.local_current["title"]=old_title;self.local_current["artist"]=old_artist
-            if r:self.statusBar().showMessage("Vídeo asociado a la canción",2500)
-        self.find_local_video(True,done)
 
-    def open_video_player(self):
-        if getattr(self,"video_player",None) is None:
-            self.video_player=VideoPlayer(self)
-        self.video_player.show();self.video_player.raise_();self.video_player.activateWindow()
-        self.video_player.load_current()
 
-    def download_current_stream(self):
-        row=self.stream_current
-        if not row:
-            QMessageBox.information(self,"Descargas","Reproduce primero una canción de la sección Streaming.");return
-        if not self._valid_video_id(row.get("id")):return
-        answer=QMessageBox.question(self,"Descargar","Descarga únicamente contenido que tengas derecho o autorización para guardar.\n\n¿Continuar?")
-        if answer!=QMessageBox.StandardButton.Yes:return
-        folder=QFileDialog.getExistingDirectory(self,"Guardar descarga",str(Path.home()/"Music"))
-        if not folder:return
-        if self.youtube_downloader.busy:
-            QMessageBox.information(self,"Descargas","Ya hay una descarga en curso.");return
-        self._download_row=dict(row)
-        self.youtube_downloader.download(row["id"],folder)
-        self.statusBar().showMessage("Descarga iniciada…",3000)
-
-    def _on_download_finished(self,folder,path):
-        row=getattr(self,"_download_row",None)
-        if row and path:self.d.add_download(row.get("id",""),row.get("title",""),row.get("artist",""),path)
-        self.statusBar().showMessage(f"Descarga terminada en {folder}",7000)
-        if self.view=="Descargas":self.render_downloads()
 
     def refresh(self):
         if getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible():
@@ -1371,9 +1235,6 @@ class Win(QMainWindow):
             return
         elif self.view=="Top Picks" and self.rows:self._add_search_header("En tu biblioteca")
         self.render_rows(self.rows)
-        if self.view=="Favoritos":
-            sf=self.d.stream_favs()
-            if sf:self.render_stream_rows(sf,"Favoritos de YouTube")
 
     def render_rows(self,rows):
         for no,x in enumerate(rows,1):
@@ -1385,17 +1246,6 @@ class Win(QMainWindow):
                 f=it.font();f.setBold(True);it.setFont(f);it.setBackground(self._now_playing_brush())
             self.list.addItem(it)
 
-    def render_stream_rows(self,rows,title=None):
-        if title:self._add_search_header(title)
-        for x in rows:
-            r={"id":x[0],"title":x[1],"artist":x[2],"thumb":x[3],"duration":x[4],"fav":x[5]}
-            self.stream_rows.append(r);mm,ss=divmod(int(r["duration"] or 0),60)
-            it=QListWidgetItem(f"◉    {'♥' if r.get('fav') else '♡'}   {r['title']}\n        {r['artist']}  •  YouTube     {mm}:{ss:02d}")
-            it.setData(Qt.ItemDataRole.UserRole,("stream",len(self.stream_rows)-1))
-            if self.stream_current and self.stream_current.get("id")==r.get("id"):
-                it.setText("▮▮  REPRODUCIENDO   "+it.text())
-                f=it.font();f.setBold(True);it.setFont(f);it.setBackground(self._now_playing_brush())
-            self.list.addItem(it)
 
     def render_folders(self):
         self.list.clear(); self.rows=[]; roots=[x[0] for x in self.d.c.execute("SELECT path FROM folders ORDER BY path")]
@@ -1436,11 +1286,10 @@ class Win(QMainWindow):
         d=data
         if isinstance(d,list):d=tuple(d)
         if isinstance(d,tuple) and d:
-            if d[0]=="stream":self.play_stream(int(d[1]));return
-            if d[0]=="download":
+            if d[0]=="download" and len(d)>2:
                 path=d[2]
                 if Path(path).exists():
-                    self.stream_current=None;self.local_current={"path":path,"title":Path(path).stem,"artist":"","album":"Descargas"};self.p.setSource(QUrl.fromLocalFile(path));self.p.play();self.set_now(Path(path).stem,"Descargas")
+                    self.stream_current=None;self.local_current={"path":path,"title":Path(path).stem,"artist":"","album":"Local"};self.p.setSource(QUrl.fromLocalFile(path));self.p.play();self.set_now(Path(path).stem,"Local")
                 return
         if isinstance(d,str):
             idx=next((j for j,r in enumerate(self.rows) if r[0]==d),-1)
@@ -1450,24 +1299,17 @@ class Win(QMainWindow):
         it=self.list.currentItem()
         if not it:return
         d=it.data(Qt.ItemDataRole.UserRole)
-        if isinstance(d,tuple) and d and d[0]=="download":
+        if isinstance(d,tuple) and d and d[0]=="download" and len(d)>2:
             path=d[2]
             if Path(path).exists():
-                self.stream_current=None;self.local_current={"path":path,"title":self.list.currentItem().text().split("\n")[0].replace("⇩  ",""),"artist":"","album":"Descargas"}
-                self.p.stop();self.p.setSource(QUrl.fromLocalFile(path));self.p.play();self.set_now(self.local_current["title"],"Disponible sin conexión")
+                self.stream_current=None;self.local_current={"path":path,"title":self.list.currentItem().text().split("\n")[0].replace("⇩  ",""),"artist":"","album":"Local"}
+                self.p.stop();self.p.setSource(QUrl.fromLocalFile(path));self.p.play();self.set_now(self.local_current["title"],"Biblioteca local")
             return
-        if isinstance(d,tuple) and d and d[0]=="deezer_search":
-            self.search.setText(d[1]);self.search_youtube();return
-        if isinstance(d,tuple) and d and d[0]=="stream":
-            self.play_stream(d[1]); return
         if isinstance(d,tuple) and d and d[0]=="queue_item":
             idx=d[1]
             if 0<=idx<len(self.queue):
                 entry=self.queue[idx]; del self.queue[:idx+1]
-                if isinstance(entry,tuple) and entry[0]=="stream":
-                    r=self.d.stream(entry[1])
-                    if r:self.play_stream_dict(r)
-                else:
+                if not (isinstance(entry,tuple) and entry[0]=="stream"):
                     path=entry[1] if isinstance(entry,tuple) else entry
                     r=next((x for x in self.d.songs() if x[0]==path),None)
                     if r:self.rows=[r];self.i=0;self.playrow(0)
@@ -1487,13 +1329,11 @@ class Win(QMainWindow):
     def playrow(self,i):
         if 0<=i<len(self.rows):
             self.fadeTimer.stop(); self.crossfade_started=False; self._pending_next=None; self._apply_output_volume(); self.p2.stop(); self.au2.setVolume(0.0)
-            x=self.rows[i]; self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}; self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play(); self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self.art(x[0])
+            x=self.rows[i]; self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}; self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play(); self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self._update_format_readout(x[0]); self.art(x[0])
             if hasattr(self, "skip_silence_processor") and self.skip_silence_processor.enabled:
                 lead_ms = self.skip_silence_processor.detect_leading_silence(x[0])
                 if lead_ms > 200:
                     QTimer.singleShot(60, lambda ms=lead_ms: self.p.setPosition(ms))
-        if self.video_player:
-            self.video_player.load_current()
 
     def play_file_external(self, path):
         if not path or not Path(path).exists(): return
@@ -1536,59 +1376,6 @@ class Win(QMainWindow):
             self.queue=ordered
             QTimer.singleShot(0,self.render_queue)
 
-    def render_downloads(self):
-        self.list.clear(); self.rows=[]; self.stream_rows=[]
-        self.heading.setText("Gestor de Descargas (Risuko)")
-
-        queue_items = self.download_manager.list_queue()
-        active_count = sum(1 for q in queue_items if q.get("status") == "downloading")
-        queued_count = sum(1 for q in queue_items if q.get("status") == "queued")
-        self.section.setText(f"Cola Risuko: {active_count} activas en paralelo (límite: {self.download_manager.max_concurrent}) · {queued_count} en espera")
-
-        if queue_items:
-            qh = QListWidgetItem("━━━ COLA ACTIVA DE DESCARGAS (ESTILO RISUKO) ━━━")
-            qh.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(qh)
-            for q in queue_items:
-                st = q.get("status", "queued")
-                prog = q.get("progress", 0)
-                speed = q.get("speed") or ""
-                eta = q.get("eta") or ""
-                title = q.get("title") or "Descarga"
-                artist = q.get("artist") or ""
-                prov = q.get("provider", "spotdl")
-
-                if st == "downloading":
-                    badge = f"⇩ [{prog}%]"
-                    extra = f" · {speed} (ETA: {eta})" if speed else ""
-                elif st == "queued":
-                    badge = "⏳ [En cola]"
-                    extra = ""
-                elif st == "paused":
-                    badge = "⏸ [Pausado]"
-                    extra = ""
-                elif st == "completed":
-                    badge = "✓ [Completado]"
-                    extra = ""
-                else:
-                    badge = "⚠️ [Fallo]"
-                    extra = f" ({q.get('error_message') or 'error'})"
-
-                it = QListWidgetItem(f"{badge}  {title} — {artist}{extra}\n    Proveedor: {prov} · Clic derecho para opciones")
-                it.setData(Qt.ItemDataRole.UserRole, ("queue_download", q["id"], st))
-                self.list.addItem(it)
-
-        rows = self.d.downloads()
-        if rows:
-            dh = QListWidgetItem("━━━ DISPONIBLE SIN CONEXIÓN (OFFLINE) ━━━")
-            dh.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(dh)
-            for i, title, artist, path, ts in rows:
-                it = QListWidgetItem(f"🎵  {title}\n    {artist}  •  {path}")
-                it.setData(Qt.ItemDataRole.UserRole, ("download", i, path))
-                self.list.addItem(it)
-
-        if not queue_items and not rows:
-            it = QListWidgetItem("No hay descargas activas ni canciones guardadas sin conexión.\nPuedes añadir canciones desde Streaming o Spotify.")
-            it.setFlags(Qt.ItemFlag.NoItemFlags); self.list.addItem(it)
 
     def render_queue(self):
         self.list.clear()
@@ -1734,17 +1521,6 @@ class Win(QMainWindow):
         # de red simultáneas y deja la interfaz completamente fluida.
         QTimer.singleShot(180,self._scan_next_cover)
 
-    def open_current_on_youtube(self):
-        from urllib.parse import quote_plus
-        if self.stream_current:
-            vid=str(self.stream_current.get("id") or "")
-            if self._valid_video_id(vid):
-                QDesktopServices.openUrl(QUrl("https://www.youtube.com/watch?v="+vid));return
-        if self.local_current:
-            title=str(self.local_current.get("title") or "");artist=str(self.local_current.get("artist") or "")
-            q=(artist+" "+title+" official music video").strip()
-            if q:QDesktopServices.openUrl(QUrl("https://www.youtube.com/results?search_query="+quote_plus(q)));return
-        self.statusBar().showMessage("No hay una canción seleccionada para abrir en YouTube.",3000)
 
     def toggle(self):
         if self.p.playbackState()==QMediaPlayer.PlaybackState.PlayingState:self.p.pause()
@@ -1809,55 +1585,30 @@ class Win(QMainWindow):
         self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play()
         QTimer.singleShot(60,lambda pos=carry_pos:self.p.setPosition(pos))
         self._apply_output_volume()
-        self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self.art(x[0])
-        if self.video_player:
-            self.video_player.load_current()
+        self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self._update_format_readout(x[0]); self.art(x[0])
 
     def next(self):
-        # 1) Si la pista actual de streaming pertenece a la lista de
-        #    resultados/streaming visible, avanzamos dentro de ella (con
-        #    vuelta al principio). Antes, si stream_current no aparecía en
-        #    stream_rows (p. ej. venía de Favoritos, de la cola, o de una
-        #    búsqueda ya reemplazada), esta condición fallaba por completo
-        #    y "Siguiente" no hacía nada.
-        if self.stream_current and self.stream_rows:
-            cur=next((i for i,r in enumerate(self.stream_rows) if r.get("id")==self.stream_current.get("id")),-1)
-            if cur>=0:
-                self.play_stream((cur+1)%len(self.stream_rows)); return
-        # 2) La cola "a continuación" tiene prioridad si hay algo pendiente,
-        #    sea local o de streaming.
-        if self.queue:
+        # 1) Cola "a continuación" (solo pistas locales).
+        while self.queue:
             entry=self.queue.pop(0)
             if isinstance(entry,tuple) and entry[0]=="stream":
-                r=self.d.stream(entry[1])
-                if r:self.stream_current=r;self.play_stream_dict(r);return
+                continue
             path=entry[1] if isinstance(entry,tuple) else entry
             r=next((x for x in self.d.songs() if x[0]==path),None)
             if r:self.rows=[r];self.i=0;self.playrow(0);return
-        # 3) Biblioteca local: avanza (o da la vuelta) en la lista actual.
-        if not self.stream_current:
-            if 0<=self.i<len(self.rows) and self.p.duration()>0 and self.p.position()<self.p.duration()*.5:
-                self.d.skip(self.rows[self.i][0])
-            if self.rows:
-                self.i=next_index(self.i,len(self.rows),self.shuffle,self.repeat,respect_repeat=False)
-                self.playrow(self.i); return
-        # 4) No queda nada más en cola/biblioteca/resultados (por ejemplo,
-        #    reproducías un solo archivo arrastrado, una descarga offline, o
-        #    una pista de streaming fuera de cualquier lista). En vez de
-        #    dejar la reproducción muerta en silencio, repetimos la pista
-        #    actual para que la cola nunca se detenga sola, ni en streaming
-        #    ni en local.
-        if self.stream_current:
-            self.play_stream_dict(self.stream_current); return
+        # 2) Biblioteca local: avanza (o da la vuelta) en la lista actual.
+        if 0<=self.i<len(self.rows) and self.p.duration()>0 and self.p.position()<self.p.duration()*.5:
+            self.d.skip(self.rows[self.i][0])
+        if self.rows:
+            self.i=next_index(self.i,len(self.rows),self.shuffle,self.repeat,respect_repeat=False)
+            self.playrow(self.i); return
+        # 3) Si solo había una pista local reproduciéndose, la repetimos.
         if self.local_current and self.local_current.get("path"):
             path=self.local_current["path"]
             self.p.setSource(QUrl.fromLocalFile(path)); self.p.play()
             self.update_playing_indicator()
 
     def prev(self):
-        if self.stream_current and self.stream_rows:
-            cur=next((i for i,r in enumerate(self.stream_rows) if r.get("id")==self.stream_current.get("id")),0)
-            self.play_stream((cur-1)%len(self.stream_rows)); return
         if self.rows:self.i=prev_index(self.i,len(self.rows)); self.playrow(self.i)
 
     def _list_item_clicked(self,item):
@@ -1938,21 +1689,6 @@ class Win(QMainWindow):
                 self.queue.pop(idx); self.render_queue(); self.statusBar().showMessage("Canción quitada de la cola",2000)
             return
         if isinstance(d, tuple) and d and d[0] == "queue_download":
-            item_id = d[1]; st = d[2]
-            m = QMenu(self)
-            act_pause = m.addAction("⏸ Pausar descarga") if st in ("downloading", "queued") else None
-            act_resume = m.addAction("▶ Reanudar descarga") if st in ("paused", "failed") else None
-            act_cancel = m.addAction("✖ Cancelar y eliminar de la cola")
-            x = m.exec(self.list.mapToGlobal(pos))
-            if act_pause and x == act_pause:
-                self.download_manager.pause_task(item_id)
-                self.render_downloads()
-            elif act_resume and x == act_resume:
-                self.download_manager.resume_task(item_id)
-                self.render_downloads()
-            elif x == act_cancel:
-                self.download_manager.cancel_task(item_id)
-                self.render_downloads()
             return
         is_stream=isinstance(d,tuple) and d and d[0]=="stream"
         p=self.selected() if not is_stream else None
@@ -2882,10 +2618,6 @@ class Win(QMainWindow):
             r=next((x for x in self.d.songs() if x[0]==cur["path"]),None)
             if r:
                 self.rows=[r];self.i=0;self.playrow(0);self.p.pause();QTimer.singleShot(250,lambda:self.p.setPosition(pos))
-        elif cur.get("kind")=="stream":
-            r=self.d.stream(cur.get("id",""))
-            if r:
-                self.play_stream_dict(r);QTimer.singleShot(1500,lambda:self.p.pause());QTimer.singleShot(1700,lambda:self.p.setPosition(pos))
         self.statusBar().showMessage("Sesión anterior recuperada",2200)
 
     def resizeEvent(self,e):
@@ -2900,8 +2632,7 @@ class Win(QMainWindow):
         try:self.p.stop()
         except Exception:pass
         self.save_session()
-        self.youtube_searcher.cancel(); self.youtube_resolver.cancel(); self.youtube_downloader.cancel()
-        for p in (self.hybrid_process,getattr(self,"_home_trending_process",None),getattr(self,"local_video_search",None)):
+        for p in (getattr(self,"_home_trending_process",None),getattr(self,"local_video_search",None)):
             try:
                 if p and p.state()!=QProcess.ProcessState.NotRunning:p.kill()
             except Exception:pass
@@ -2919,6 +2650,11 @@ class Win(QMainWindow):
 
     def end(self,s):
         if s==QMediaPlayer.MediaStatus.EndOfMedia:
+            if getattr(self,"_sleep_end_of_track",False):
+                self._sleep_end_of_track=False
+                self.p.pause()
+                self.statusBar().showMessage("Sleep Timer: reproducción detenida al terminar la pista",5000)
+                return
             if self.crossfade_started:return
             if self.repeat:self.p.setPosition(0); self.p.play()
             else:self.next()

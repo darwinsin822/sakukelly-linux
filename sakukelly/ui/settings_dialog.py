@@ -1,16 +1,11 @@
-"""Diálogo de configuración de Sakukelly (temas, ecualizador, wallpaper,
-crossfade/gapless, MPRIS, bandeja, carátulas, Last.fm/ListenBrainz).
-
-Rediseñado con una barra lateral de categorías + panel de contenido por
-páginas, look oscuro y acentos verdes, al estilo de la ventana de
-Configuración de Spotify. Toda la lógica sigue delegando en la ventana
-principal a través de `self.parent`, sin cambios de comportamiento respecto
-a la versión anterior: solo cambia cómo se organiza y se ve.
+"""Diálogo de configuración de Sakukelly Music (temas, blur, transparencia,
+contraste, Vinyl Studio, skins, ecualizador, DSP, MPRIS, carátulas y cuentas).
 """
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QSlider, QCheckBox, QFileDialog, QLineEdit, QListWidget, QListWidgetItem,
     QStackedWidget, QWidget, QFrame, QScrollArea, QSizePolicy)
+from sakukelly.config import THEMES, VINYL_FINISHES
 from sakukelly.ui.design_system import material_settings_qss
 
 try:
@@ -65,7 +60,7 @@ class SettingsDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent); self.parent=parent
         self.setWindowTitle("Configuración"); self.resize(940,660); self.setObjectName("settings")
-        self.setStyleSheet(SETTINGS_QSS)
+        self.setStyleSheet(material_settings_qss(getattr(parent, "theme", "rechord")))
 
         root=QVBoxLayout(self); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
         body=QHBoxLayout(); body.setContentsMargins(0,0,0,0); body.setSpacing(0)
@@ -111,7 +106,9 @@ class SettingsDialog(QDialog):
     # ---- helpers de layout -------------------------------------------------
     def _wrap_scroll(self,inner):
         scroll=QScrollArea(); scroll.setObjectName("settingsScroll"); scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame); scroll.setWidget(inner)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(inner)
         return scroll
 
     def _page(self,title,subtitle=None):
@@ -175,17 +172,6 @@ class SettingsDialog(QDialog):
         v.addLayout(rgrow)
 
         self._hr(v)
-        v.addWidget(self.label("GESTOR DE DESCARGAS (RISUKO)"))
-        risuko_row = QHBoxLayout(); risuko_row.addWidget(QLabel("Descargas simultáneas en paralelo (1 a 5)"))
-        cur_conc = getattr(getattr(self.parent, "download_manager", None), "max_concurrent", 3)
-        self.concSlider = QSlider(Qt.Orientation.Horizontal); self.concSlider.setRange(1, 5); self.concSlider.setValue(cur_conc)
-        self.concSlider.valueChanged.connect(self.concurrent_downloads_changed)
-        risuko_row.addWidget(self.concSlider, 1)
-        self.concValue = QLabel(f"{cur_conc}"); self.concValue.setObjectName("value")
-        risuko_row.addWidget(self.concValue)
-        v.addLayout(risuko_row)
-
-        self._hr(v)
         v.addWidget(self.label("DSP · TEMPO Y SALTO DE SILENCIOS"))
         self.skipSilenceBox = QCheckBox("Omitir silencios iniciales de las canciones (Skip Silence)")
         self.skipSilenceBox.setChecked(getattr(self.parent, "skip_silence", False))
@@ -210,42 +196,131 @@ class SettingsDialog(QDialog):
         self.commit_eq()
         return page
 
-    # ---- página: Apariencia -------------------------------------------------
+    # ---- página: Apariencia (estilo Spotify minimalista) --------------------
     def _page_appearance(self):
-        page,v=self._page("Apariencia","Colores de la interfaz y fondo personalizado.")
+        page, v = self._page("Apariencia", "Personaliza el estilo visual de Sakukelly Music.")
+        v.setSpacing(14)
 
+        # Card 1: Temas de color (grid 3 columnas sin recortes)
         v.addWidget(self.label("TEMAS DE COLOR"))
-        themes=QHBoxLayout()
-        theme_colors={"metro":"#1ED760","noche":"#7c5cff","sunset":"#ff6b6b","forest":"#3ddc97","mono":"#8a8a8a","candy":"#ff4fd8"}
-        for key,label in [("metro","Metro OLED"),("noche","Noche estrellada"),("sunset","Atardecer"),("forest","Bosque"),("mono","Monocromo"),("candy","Candy")]:
-            b=QPushButton(label); b.setObjectName("themeSwatch"); b.setMinimumHeight(64)
-            b.setStyleSheet(f"QPushButton#themeSwatch{{background:{theme_colors[key]}}} QPushButton#themeSwatch:hover{{background:{theme_colors[key]}}}")
-            b.clicked.connect(lambda _,k=key:self.parent.apply_theme(k)); themes.addWidget(b)
-        v.addLayout(themes)
+        theme_card, tcv = self._card()
+        grid = QGridLayout(); grid.setSpacing(10)
+        for idx, (key, info) in enumerate(THEMES.items()):
+            lbl = info.get("label", key.title()).replace("&", "&&")
+            bg = info["surface"]; ac = info["accent"]; tx = info["text"]
+            b = QPushButton(lbl); b.setObjectName("themeSwatch"); b.setMinimumHeight(44)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.setStyleSheet(
+                f"QPushButton#themeSwatch{{background:{bg};color:{tx};border:1.5px solid {ac};"
+                f"border-radius:10px;font-weight:600;font-size:12.5px;padding:6px 12px}}"
+                f"QPushButton#themeSwatch:hover{{background:{ac};color:#050505}}"
+            )
+            b.clicked.connect(lambda _, k=key: self._apply_theme_live(k))
+            grid.addWidget(b, idx // 3, idx % 3)
+        tcv.addLayout(grid)
+        v.addWidget(theme_card)
 
-        self._hr(v)
+        # Card 2: Blur, Transparencia y Contraste (filas estilo Spotify)
+        v.addWidget(self.label("PANTALLA Y LEGIBILIDAD"))
+        vis_card, vcv = self._card()
+        vcv.setSpacing(12)
+
+        def _slider_row(title, desc, mn, mx, val, suffix, slot):
+            wrap = QHBoxLayout(); wrap.setSpacing(16)
+            left = QVBoxLayout(); left.setSpacing(2)
+            lt = QLabel(title); lt.setStyleSheet("font-size:13.5px;font-weight:600;")
+            ld = QLabel(desc); ld.setObjectName("hint"); ld.setWordWrap(True)
+            left.addWidget(lt); left.addWidget(ld)
+            wrap.addLayout(left, 1)
+            sl = QSlider(Qt.Orientation.Horizontal); sl.setRange(mn, mx); sl.setValue(val)
+            sl.setFixedWidth(180)
+            vl = QLabel(f"{val}{suffix}"); vl.setObjectName("value"); vl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            sl.valueChanged.connect(slot)
+            wrap.addWidget(sl); wrap.addWidget(vl)
+            vcv.addLayout(wrap)
+            return sl, vl
+
+        cur_blur = int(getattr(self.parent, "bg_blur", 75))
+        self.blurSlider, self.blurVal = _slider_row(
+            "Desenfoque (Blur)", "Suaviza la carátula o el fondo detrás de los paneles.", 0, 120, cur_blur, "px", self._on_blur_changed
+        )
+        self._hr(vcv)
+        cur_op = int(round(getattr(self.parent, "ui_opacity", 0.88) * 100))
+        self.opSlider, self.opVal = _slider_row(
+            "Opacidad de paneles", "Controla la transparencia de la barra lateral y listas.", 40, 100, cur_op, "%", self._on_opacity_changed
+        )
+        self._hr(vcv)
+        cur_ct = int(round(getattr(self.parent, "bg_contrast", 0.80) * 100))
+        self.ctSlider, self.ctVal = _slider_row(
+            "Contraste de fondo", "Oscurece el fondo para leer mejor las letras y canciones.", 35, 98, cur_ct, "%", self._on_contrast_changed
+        )
+        v.addWidget(vis_card)
+
+        # Card 3: Estilo del reproductor (solo Vinilo y Poster — sin Tape Deck)
+        v.addWidget(self.label("REPRODUCTOR"))
+        player_card, pcv = self._card()
+        pcv.setSpacing(12)
+        srow = QHBoxLayout(); srow.setSpacing(12)
+        slbl = QVBoxLayout(); slbl.setSpacing(2)
+        st = QLabel("Estilo de carátula"); st.setStyleSheet("font-size:13.5px;font-weight:600;")
+        sd = QLabel("Elige entre disco de vinilo fluido o carátula Poster."); sd.setObjectName("hint")
+        slbl.addWidget(st); slbl.addWidget(sd); srow.addLayout(slbl, 1)
+        for skey, sname in [("vinyl", "◎  Vinilo"), ("poster", "▣  Poster")]:
+            sb = QPushButton(sname); sb.setMinimumWidth(112); sb.setCursor(Qt.CursorShape.PointingHandCursor)
+            sb.clicked.connect(lambda _, s=skey: self.parent.set_player_skin(s))
+            srow.addWidget(sb)
+        pcv.addLayout(srow)
+        self._hr(pcv)
+
+        vf_title = QLabel("Acabado del disco (Vinyl Studio)"); vf_title.setStyleSheet("font-size:13.5px;font-weight:600;")
+        pcv.addWidget(vf_title)
+        vf_grid = QGridLayout(); vf_grid.setSpacing(8)
+        for idx, (fkey, fname) in enumerate(VINYL_FINISHES.items()):
+            fb = QPushButton(fname); fb.setMinimumHeight(38); fb.setCursor(Qt.CursorShape.PointingHandCursor)
+            fb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            fb.clicked.connect(lambda _, f=fkey: self.parent.set_vinyl_finish(f))
+            vf_grid.addWidget(fb, idx // 3, idx % 3)
+        pcv.addLayout(vf_grid)
+        v.addWidget(player_card)
+
+        # Card 4: Fondo personalizado
         v.addWidget(self.label("FONDO PERSONALIZADO"))
-        wallrow=QHBoxLayout()
-        wb=QPushButton("Elegir imagen o wallpaper"); wb.clicked.connect(self.choose_wallpaper); wallrow.addWidget(wb)
-        wr=QPushButton("Quitar wallpaper"); wr.clicked.connect(self.clear_wallpaper); wallrow.addWidget(wr)
+        wall_card, wcv = self._card()
+        wallrow = QHBoxLayout(); wallrow.setSpacing(10)
+        wb = QPushButton("Elegir imagen"); wb.setCursor(Qt.CursorShape.PointingHandCursor); wb.clicked.connect(self.choose_wallpaper); wallrow.addWidget(wb)
+        wr = QPushButton("Quitar fondo"); wr.setCursor(Qt.CursorShape.PointingHandCursor); wr.clicked.connect(self.clear_wallpaper); wallrow.addWidget(wr)
         wallrow.addStretch()
-        v.addLayout(wallrow)
-        self.wallLabel=QLabel(self.parent.wallpaper if self.parent.wallpaper else "Fondo del tema actual")
-        self.wallLabel.setObjectName("hint"); self.wallLabel.setWordWrap(True); v.addWidget(self.wallLabel)
-
-        self._hr(v)
-        mini=QPushButton("Abrir Player"); mini.setToolTip("Muestra la carátula y controles de la canción actual"); mini.clicked.connect(self.open_mini)
-        v.addWidget(mini,0,Qt.AlignmentFlag.AlignLeft)
+        wcv.addLayout(wallrow)
+        self.wallLabel = QLabel(self.parent.wallpaper if self.parent.wallpaper else "Fondo dinámico del tema actual")
+        self.wallLabel.setObjectName("hint"); self.wallLabel.setWordWrap(True); wcv.addWidget(self.wallLabel)
+        v.addWidget(wall_card)
 
         v.addStretch()
         return page
+
+    def _apply_theme_live(self, key):
+        self.parent.apply_theme(key)
+        self.setStyleSheet(material_settings_qss(key))
+
+    def _on_blur_changed(self, val):
+        self.blurVal.setText(f"{val}px")
+        self.parent.set_visual_prefs(blur=int(val))
+
+    def _on_opacity_changed(self, val):
+        self.opVal.setText(f"{val}%")
+        self.parent.set_visual_prefs(opacity=val / 100.0)
+
+    def _on_contrast_changed(self, val):
+        self.ctVal.setText(f"{val}%")
+        self.parent.set_visual_prefs(contrast=val / 100.0)
 
     # ---- página: Carátulas y metadatos --------------------------------------
     def _page_covers(self):
         page,v=self._page("Carátulas y metadatos","Portadas automáticas para tu biblioteca local y limpieza de etiquetas incompletas.")
 
         v.addWidget(self.label("CARÁTULAS FALTANTES"))
-        info=QLabel("Sakukelly ya baja automáticamente las carátulas de tu música local en segundo plano; a la que no se le encuentre una, se le asigna una portada genérica bonita para que nunca quede en blanco.")
+        info=QLabel("Sakukelly Music busca automáticamente las carátulas de tu música local en segundo plano; a la que no se le encuentre una, se le asigna una portada genérica para que nunca quede en blanco.")
         info.setWordWrap(True); info.setObjectName("hint"); v.addWidget(info)
         coversRow=QHBoxLayout()
         self.coversLabel=QLabel(""); self.coversLabel.setObjectName("hint"); coversRow.addWidget(self.coversLabel,1)
@@ -337,10 +412,6 @@ class SettingsDialog(QDialog):
         if on and self.gapless.isChecked():self.gapless.setChecked(False)
     def crossfade_duration_changed(self,value):
         self.parent.crossfade_ms=int(value)*1000; self.crossfadeValue.setText(f"{value} s"); self.parent.save_settings()
-    def concurrent_downloads_changed(self, val):
-        self.concValue.setText(str(val))
-        if hasattr(self.parent, "download_manager"):
-            self.parent.download_manager.set_max_concurrent(val)
     def skip_silence_toggled(self, on):
         self.parent.skip_silence = bool(on)
         if hasattr(self.parent, "skip_silence_processor"):
@@ -405,8 +476,6 @@ class SettingsDialog(QDialog):
         QTimer.singleShot(1200,self._refresh_lastfm_status)
     def _refresh_lastfm_status(self):
         self.lfStatus.setText("Last.fm: conectado" if self.parent.lastfm_session else "Last.fm: no conectado")
-    def open_mini(self):
-        self.parent.open_video_player()
     def preset(self,n):
         values={"Plano":[0]*8,"Graves":[8,6,4,1,0,-1,-2,-2],"Voces":[-2,-1,2,5,5,3,1,0],"Agudos":[-3,-2,-1,0,2,5,7,8],"Rock":[5,3,-2,-3,1,3,5,6]}[n]
         for sl,v in zip(self.eq,values): sl.setValue(v)
