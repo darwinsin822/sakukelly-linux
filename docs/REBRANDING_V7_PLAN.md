@@ -1,7 +1,7 @@
 # Plan de rebranding y reestructuración — Sakukelly Linux v7
 
 **Estado:** en implementación — dirección visual aprobada por el usuario  
-**Repositorio canónico:** `/home/darwinsin/sakukelly-linux`  
+**Repositorio canónico:** `darwinsin822/sakukelly-linux`
 **Base:** `main` @ `f272d7f` (v6.6.0, limpio, sin cambios pendientes)  
 **Objetivo:** eliminar completamente la integración de YouTube Music, dejar Spotify con solo SpotDown + Player, y renovar la identidad visual completa con una estética **Material You / Material 3**, conservando las funciones restantes.
 

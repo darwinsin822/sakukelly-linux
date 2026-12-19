@@ -5,9 +5,9 @@ disco de vinilo giratorio con brazo mecánico y carátula circular central,
 tinte ambiental dinámico y lectura de formato de audio de alta fidelidad.
 """
 #!/usr/bin/env python3
-import os, json, time, hashlib, subprocess, re
+import os, json, time, hashlib, subprocess, re, logging, threading
 from pathlib import Path
-from PyQt6.QtCore import Qt, QUrl, QUrlQuery, QSize, QProcess, QTimer, QPropertyAnimation, QEasingCurve, QItemSelectionModel
+from PyQt6.QtCore import Qt, QUrl, QUrlQuery, QSize, QProcess, QTimer, QPropertyAnimation, QEasingCurve, QItemSelectionModel, QObject, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QPixmap, QColor, QPainter, QIcon, QKeySequence, QShortcut
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
@@ -48,6 +48,11 @@ from sakukelly.ui.settings_dialog import SettingsDialog
 from sakukelly.ui.design_system import RECHORD, M3, rechord_qss, material_you_qss
 
 
+class _TranslationBridge(QObject):
+    """Puente seguro para devolver traducciones de Argos al hilo de la UI."""
+    finished = pyqtSignal(int, int, object, bool)
+
+
 # Secciones de Sakukelly Music (biblioteca local + descargador Spotify por web).
 NAV_SECTIONS = [
     ("⌂", "Inicio"),
@@ -58,6 +63,10 @@ NAV_SECTIONS = [
     ("▣", "Álbumes"),
     ("♟", "Artistas"),
     ("≡", "Géneros"),
+    ("☰", "Cola"),
+    ("◷", "Recientes"),
+    ("◈", "Top Picks"),
+    ("▦", "Estadísticas"),
 ]
 
 
@@ -77,6 +86,7 @@ class Win(QMainWindow):
         self._gain_mult=1.0; self._gain_mult2=1.0
         # Reproductor de sombra: solo se usa para solapar audio durante un crossfade real.
         self.au2=QAudioOutput(); self.au2.setVolume(0.0); self.p2=QMediaPlayer(); self.p2.setAudioOutput(self.au2)
+        self.set_playback_tempo(getattr(self,"playback_tempo",1.0))
         self.crossfade_started=False; self.fadeTimer=QTimer(self); self.fadeTimer.setInterval(40); self.fadeTimer.timeout.connect(self._fade_step); self.fadeStart=0
         self._pending_next=None
 
@@ -102,8 +112,12 @@ class Win(QMainWindow):
         self.sidebarFrame=side
         glass_shadow(side,blur=46,dx=6,dy=0,alpha=110)
         lib=QLabel("TU BIBLIOTECA"); lib.setObjectName("eyebrow"); sv.addWidget(lib)
+        self.navBtns={}
         for icon,n in NAV_SECTIONS:
-            b=QPushButton(f"{icon}   {n}"); b.setObjectName("nav"); b.clicked.connect(lambda _,x=n:self.nav(x)); sv.addWidget(b)
+            b=QPushButton(f"{icon}   {n}"); b.setObjectName("nav"); b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _,x=n:self.nav(x)); sv.addWidget(b)
+            self.navBtns[n]=b
         sv.addStretch(1)
         add=QPushButton("＋ Añadir música"); add.setObjectName("primary"); add.clicked.connect(self.folder); sv.addWidget(add)
         imp=QPushButton("≡ Importar lista"); imp.setToolTip("Importar playlist .m3u / .m3u8 / .pls / .cue"); imp.clicked.connect(self.import_playlist_file); sv.addWidget(imp)
@@ -178,6 +192,10 @@ class Win(QMainWindow):
         self.lyricsEmpty=QLabel("");self.lyricsEmpty.setObjectName("lyricsEmpty");self.lyricsEmpty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lyricsEmpty.setWordWrap(True);self.lyricsEmpty.hide();lv.addWidget(self.lyricsEmpty,1)
         self._lyrics_labels=[];self._lyrics_lines=[];self._lyrics_synced=False;self._lyrics_current_idx=-1;self._lyrics_token=0
+        self._lyrics_scroll_idx=-2;self._lyrics_anim=None;self._lyrics_was_spotify=False
+        self._lyrics_pre_hero=False;self._lyrics_pre_cards=False;self._lyrics_pending_translation=None
+        self._translation_bridge=_TranslationBridge(self)
+        self._translation_bridge.finished.connect(self._on_lyrics_translation_done)
         mv.addWidget(self.lyricsPanel,1)
         self._build_spotify_panel(mv)
         body.addWidget(main,1)
@@ -212,7 +230,8 @@ class Win(QMainWindow):
         self.lyricsBtn=QPushButton(); self.lyricsBtn.setObjectName("actionBtn"); self.lyricsBtn.setCheckable(True); self.lyricsBtn.setIconSize(QSize(20,20)); self.lyricsBtn.setToolTip("Letras sincronizadas (Ctrl+L)"); self.lyricsBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.lyricsBtn.toggled.connect(self.toggle_lyrics); actions.addWidget(self.lyricsBtn)
         self.sleepBtn=QPushButton("☾"); self.sleepBtn.setObjectName("actionBtn"); self.sleepBtn.setToolTip("Temporizador de apagado (Sleep Timer)"); self.sleepBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.sleepBtn.clicked.connect(self.show_sleep_timer_menu); actions.addWidget(self.sleepBtn)
         self.miniBtn=QPushButton("⧉"); self.miniBtn.setObjectName("actionBtn"); self.miniBtn.setToolTip("Abrir Mini Player flotante"); self.miniBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.miniBtn.clicked.connect(self.open_mini_player); actions.addWidget(self.miniBtn)
-        self.infoBtn=QPushButton("ⓘ"); self.infoBtn.setObjectName("actionBtn"); self.infoBtn.setToolTip("Información y metadatos"); self.infoBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.infoBtn.clicked.connect(self.show_track_info); actions.addWidget(self.infoBtn)
+        self.infoBtn=QPushButton("ⓘ"); self.infoBtn.setObjectName("actionBtn"); self.infoBtn.setToolTip("Información y metadatos"); self.infoBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.infoBtn.clicked.connect(self.show_current_track_info); actions.addWidget(self.infoBtn)
+        self.queueBtn=QPushButton("☰"); self.queueBtn.setObjectName("actionBtn"); self.queueBtn.setToolTip("Cola de reproducción (Ctrl+K)"); self.queueBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.queueBtn.clicked.connect(self.open_queue_panel); actions.addWidget(self.queueBtn)
         actions.addStretch(); ph.addLayout(actions)
         buttons=QHBoxLayout(); buttons.setSpacing(12); buttons.addStretch()
         self.shuffleBtn=QPushButton(); self.shuffleBtn.setObjectName("playerToggleBtn"); self.shuffleBtn.setIconSize(QSize(19,19)); self.shuffleBtn.setCheckable(True); self.shuffleBtn.setToolTip("Aleatorio"); self.shuffleBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.shuffleBtn.toggled.connect(self._set_shuffle); buttons.addWidget(self.shuffleBtn)
@@ -222,15 +241,31 @@ class Win(QMainWindow):
         self.repeatBtn=QPushButton(); self.repeatBtn.setObjectName("playerToggleBtn"); self.repeatBtn.setIconSize(QSize(19,19)); self.repeatBtn.setCheckable(True); self.repeatBtn.setToolTip("Repetir"); self.repeatBtn.setCursor(Qt.CursorShape.PointingHandCursor); self.repeatBtn.toggled.connect(self._set_repeat); buttons.addWidget(self.repeatBtn)
         buttons.addStretch(); ph.addLayout(buttons)
         timeline=QHBoxLayout();timeline.setSpacing(10);self.tm=QLabel("0:00");self.tm.setObjectName("playerTime");timeline.addWidget(self.tm)
-        self.sl=QSlider(Qt.Orientation.Horizontal);self.sl.setCursor(Qt.CursorShape.PointingHandCursor);self.sl.sliderMoved.connect(self.p.setPosition);timeline.addWidget(self.sl,1)
+        self._slider_dragging=False
+        self.sl=QSlider(Qt.Orientation.Horizontal);self.sl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sl.sliderPressed.connect(self._on_slider_pressed)
+        self.sl.sliderMoved.connect(self._on_slider_moved)
+        self.sl.sliderReleased.connect(self._on_slider_released)
+        timeline.addWidget(self.sl,1)
         self.tt=QLabel("0:00");self.tt.setObjectName("playerTime");timeline.addWidget(self.tt);ph.addLayout(timeline)
+        volRow=QHBoxLayout();volRow.setSpacing(8)
+        self.muteBtn=QPushButton("🔊");self.muteBtn.setObjectName("actionBtn");self.muteBtn.setCheckable(True)
+        self.muteBtn.setToolTip("Silenciar (M)");self.muteBtn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.muteBtn.clicked.connect(self._toggle_mute);volRow.addWidget(self.muteBtn)
+        self.volSlider=QSlider(Qt.Orientation.Horizontal);self.volSlider.setRange(0,100);self.volSlider.setValue(int(round(self.base_volume*100)))
+        self.volSlider.setToolTip("Volumen");self.volSlider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.volSlider.valueChanged.connect(self._on_volume_slider_changed);volRow.addWidget(self.volSlider,1)
+        self.volLabel=QLabel(f"{int(round(self.base_volume*100))}%");self.volLabel.setObjectName("playerTime");self.volLabel.setFixedWidth(36);self.volLabel.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
+        volRow.addWidget(self.volLabel);ph.addLayout(volRow)
+        self._sync_volume_ui()
         ph.addStretch(1)
         body.addWidget(player)
 
-        self.p.positionChanged.connect(self.pos); self.p.durationChanged.connect(self.sl.setMaximum); self.p.mediaStatusChanged.connect(self.end)
+        self._fallback_duration_ms=0
+        self.p.positionChanged.connect(self.pos); self.p.durationChanged.connect(self._on_duration_changed); self.p.mediaStatusChanged.connect(self.end)
         self.p.sourceChanged.connect(lambda _u:QTimer.singleShot(0,self._on_track_settled))
         self.p.errorOccurred.connect(self._on_player_error)
-        self.p.playbackStateChanged.connect(lambda s:(self._update_play_icon(s),self._mpris_update()))
+        self.p.playbackStateChanged.connect(self._on_playback_state_changed)
         self._really_quit=True
         self._setup_mpris()
         self.tray=None
@@ -378,19 +413,69 @@ class Win(QMainWindow):
         QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: self.search.setFocus())
         QShortcut(QKeySequence("Ctrl+L"), self, activated=lambda: self.lyricsBtn.toggle())
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.open_queue_panel)
-        QShortcut(QKeySequence("M"), self, activated=self._toggle_mute)
+        QShortcut(QKeySequence("M"), self, activated=self._shortcut_toggle_mute)
+
+    def _text_input_focused(self):
+        w = QApplication.focusWidget()
+        return isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit))
 
     def _shortcut_toggle_play(self):
-        if self.search.hasFocus():
+        if self._text_input_focused():
             return
         self.toggle()
 
-    def _toggle_mute(self):
-        if self.search.hasFocus():
+    def _shortcut_toggle_mute(self):
+        if self._text_input_focused():
             return
-        cur = self.au.isMuted()
-        self.au.setMuted(not cur)
-        self.statusBar().showMessage("Silenciado" if not cur else "Sonido activado", 1800)
+        self._toggle_mute()
+
+    def _toggle_mute(self):
+        new_muted = not self.au.isMuted()
+        self.au.setMuted(new_muted)
+        self._sync_volume_ui()
+        self.statusBar().showMessage("Silenciado" if new_muted else "Sonido activado", 1800)
+
+    def _sync_volume_ui(self):
+        muted = bool(self.au.isMuted()) if hasattr(self, "au") else False
+        if hasattr(self, "volSlider"):
+            self.volSlider.blockSignals(True)
+            self.volSlider.setValue(int(round(self.base_volume * 100)))
+            self.volSlider.blockSignals(False)
+        if hasattr(self, "volLabel"):
+            self.volLabel.setText("—" if muted else f"{int(round(self.base_volume * 100))}%")
+        if hasattr(self, "muteBtn"):
+            self.muteBtn.blockSignals(True)
+            self.muteBtn.setChecked(muted)
+            self.muteBtn.blockSignals(False)
+            self.muteBtn.setText("🔇" if muted else "🔊")
+            self.muteBtn.setToolTip("Activar sonido (M)" if muted else "Silenciar (M)")
+
+    def _on_volume_slider_changed(self, value):
+        if self.au.isMuted() and value > 0:
+            self.au.setMuted(False)
+        self.set_volume(int(value))
+        self._sync_volume_ui()
+
+    def _on_slider_pressed(self):
+        self._slider_dragging = True
+
+    def _on_slider_moved(self, value):
+        ms = max(0, int(value))
+        self.tm.setText(f"{ms // 60000}:{(ms // 1000) % 60:02d}")
+
+    def _on_slider_released(self):
+        self._slider_dragging = False
+        value = int(self.sl.value())
+        if self.p.source().isEmpty():
+            return
+        self.p.setPosition(value)
+        self._last_pos_ms = value
+        self._last_pos_time = time.time()
+        self._update_lyrics_highlight(value)
+
+    def _on_playback_state_changed(self, state):
+        self._update_play_icon(state)
+        self._mpris_update()
 
     def show_sleep_timer_menu(self):
         m = QMenu(self)
@@ -406,20 +491,24 @@ class Win(QMainWindow):
     def _start_sleep_timer(self, minutes: int):
         self._sleep_end_of_track = False
         self._sleep_timer.start(int(minutes) * 60 * 1000)
+        if hasattr(self,"sleepBtn"): self.sleepBtn.setToolTip(f"Sleep Timer activo: {minutes} min")
         self.statusBar().showMessage(f"Sleep Timer activado: {minutes} min", 3000)
 
     def _set_sleep_end_of_track(self):
         self._sleep_timer.stop()
         self._sleep_end_of_track = True
+        if hasattr(self,"sleepBtn"): self.sleepBtn.setToolTip("Sleep Timer activo: al terminar la pista")
         self.statusBar().showMessage("Se pausará al terminar la pista actual", 3000)
 
     def _cancel_sleep_timer(self):
         self._sleep_timer.stop()
         self._sleep_end_of_track = False
+        if hasattr(self,"sleepBtn"): self.sleepBtn.setToolTip("Temporizador de apagado (Sleep Timer)")
         self.statusBar().showMessage("Sleep Timer desactivado", 2500)
 
     def _on_sleep_timeout(self):
         self._sleep_end_of_track = False
+        if hasattr(self,"sleepBtn"): self.sleepBtn.setToolTip("Temporizador de apagado (Sleep Timer)")
         self.p.pause()
         self.statusBar().showMessage("Sleep Timer finalizado · reproducción pausada", 5000)
 
@@ -655,6 +744,8 @@ class Win(QMainWindow):
         self.now.setText(str(title or ""))
         self.nowArtist.setText(str(artist or ""))
         self.nowArtist.setVisible(bool(artist))
+        if getattr(self,"_mini_player",None) and self._mini_player.isVisible():
+            self._mini_player.refresh()
 
     def _update_format_readout(self, path):
         """Muestra formato real + puntuación de fidelidad audiófila (0–100)."""
@@ -1051,7 +1142,7 @@ class Win(QMainWindow):
         if hasattr(self,"hero"):self.hero.hide()
         if hasattr(self,"cards"):self.cards.hide()
         if hasattr(self,"lyricsPanel") and self.lyricsPanel.isVisible():
-            self.lyricsPanel.hide()
+            self._close_lyrics_panel(restore=False)
         self.spotifyPanel.show()
 
 
@@ -1060,12 +1151,41 @@ class Win(QMainWindow):
 
 
 
+    def _close_lyrics_panel(self, restore=True):
+        if not (getattr(self, "lyricsPanel", None) and self.lyricsPanel.isVisible()):
+            return
+        was_spotify = bool(getattr(self, "_lyrics_was_spotify", False))
+        self.lyricsPanel.hide()
+        if hasattr(self, "lyricsBtn"):
+            blocked = self.lyricsBtn.blockSignals(True)
+            self.lyricsBtn.setChecked(False)
+            self.lyricsBtn.blockSignals(blocked)
+        if not restore:
+            return
+        if was_spotify and hasattr(self, "spotifyPanel"):
+            self.spotifyPanel.show()
+            self.list.hide(); self.section.hide()
+            if hasattr(self, "hero"): self.hero.hide()
+            if hasattr(self, "cards"): self.cards.hide()
+        else:
+            if hasattr(self, "spotifyPanel"):
+                self.spotifyPanel.hide()
+            self.section.show(); self.list.show()
+            self.hero.setVisible(bool(getattr(self, "_pre_lyrics_hero", self.view in ("Inicio", "Canciones", "Carpetas"))))
+            self.cards.setVisible(bool(getattr(self, "_pre_lyrics_cards", self.view in ("Inicio", "Álbumes", "Artistas", "Géneros"))))
+        self._lyrics_was_spotify = False
+
+    def _set_active_nav(self, name):
+        for key, btn in getattr(self, "navBtns", {}).items():
+            btn.setChecked(key == name)
+
     def nav(self,n):
         if getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible():
-            self.lyricsPanel.hide();self.section.show();self.list.show();self.lyricsBtn.setChecked(False)
+            self._close_lyrics_panel(restore=False)
         if hasattr(self,"spotifyPanel") and self.spotifyPanel.isVisible():
             self.spotifyPanel.hide();self.section.show();self.list.show()
         self.view=n; self.filter=None
+        self._set_active_nav(n)
         if n!="Carpetas": self.currentFolder=None
         self.search.blockSignals(True); self.search.clear(); self.search.blockSignals(False)
         self.heading.setText("Para ti" if n=="Inicio" else ("Spotify · Descargador" if n=="Spotify" else n))
@@ -1129,7 +1249,8 @@ class Win(QMainWindow):
         d=it.data(Qt.ItemDataRole.UserRole)
         if not d:return
         if isinstance(d,tuple) and d and d[0]=="online_search":
-            self.search.setText(d[1]); self.search_youtube(); return
+            # Compatibilidad con tarjetas antiguas: la búsqueda es 100% local.
+            self.nav("Canciones"); self.search.setText(str(d[1])); return
         views={"album":"Álbumes","artist":"Artistas","genre":"Géneros"}
         self.filter=d; self.view=views.get(d[0],self.view); self.heading.setText(d[1]); self.cards.hide(); self.refresh()
 
@@ -1197,9 +1318,20 @@ class Win(QMainWindow):
 
 
     def refresh(self):
+        q=self.search.text().strip()
         if getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible():
-            self.lyricsPanel.hide();self.section.show();self.list.show();self.lyricsBtn.setChecked(False)
-        q=self.search.text().strip(); self.list.clear(); self.stream_rows=[]
+            self._close_lyrics_panel(restore=False)
+            self.section.show(); self.list.show()
+            if hasattr(self,"hero"): self.hero.hide()
+            if hasattr(self,"cards"): self.cards.hide()
+        if getattr(self,"spotifyPanel",None) and self.spotifyPanel.isVisible() and q:
+            self.spotifyPanel.hide(); self.section.show(); self.list.show()
+        if hasattr(self,"spotifyPanel") and not self.spotifyPanel.isVisible() and self.view=="Spotify" and not q:
+            self.spotifyPanel.show(); self.list.hide(); self.section.hide()
+            if hasattr(self,"hero"): self.hero.hide()
+            if hasattr(self,"cards"): self.cards.hide()
+            return
+        self.list.clear(); self.stream_rows=[]
         if not q and self.view=="Inicio":
             self.section.setText("Descubre")
         elif not q and self.view=="Artistas":
@@ -1280,7 +1412,13 @@ class Win(QMainWindow):
                         title=(a.get("title") or [title])[0];artist=(a.get("artist") or [""])[0];album=(a.get("album") or ["Archivo"])[0]
                 except Exception:pass
                 self.stream_current=None;self.local_current={"path":path,"title":title,"artist":artist,"album":album}
+                self._fallback_duration_ms=0
+                try:
+                    self.sl.setRange(0,1);self.sl.setValue(0);self.tm.setText("0:00");self.tt.setText("0:00")
+                except Exception:pass
                 self.p.stop();self.p.setSource(QUrl.fromLocalFile(path));self.p.play();self.set_now(title, artist or album)
+                self._last_pos_ms=0;self._last_pos_time=time.time()
+                self._update_format_readout(path)
                 px=embedded_or_folder_cover(path,300);self.set_cover(px)
             self.statusBar().showMessage("Reproduciendo archivo arrastrado",2200);return
         d=data
@@ -1329,7 +1467,15 @@ class Win(QMainWindow):
     def playrow(self,i):
         if 0<=i<len(self.rows):
             self.fadeTimer.stop(); self.crossfade_started=False; self._pending_next=None; self._apply_output_volume(); self.p2.stop(); self.au2.setVolume(0.0)
-            x=self.rows[i]; self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}; self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play(); self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self._update_format_readout(x[0]); self.art(x[0])
+            x=self.rows[i]; self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}; self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play()
+            self._last_pos_ms=0; self._last_pos_time=time.time()
+            try:
+                self._fallback_duration_ms=int((x[6] if len(x)>6 and x[6] else 0)*1000)
+                self.sl.blockSignals(True); self.sl.setRange(0,max(1,self._fallback_duration_ms)); self.sl.setValue(0); self.sl.blockSignals(False)
+                self.tm.setText("0:00")
+                dur_s=int((x[6] if len(x)>6 and x[6] else 0)); self.tt.setText(f"{dur_s//60}:{dur_s%60:02d}")
+            except Exception: pass
+            self.update_playing_indicator(); self.d.played(x[0]); self.set_now(x[1], f"{x[2]} • {x[3]}"); self._update_format_readout(x[0]); self.art(x[0])
             if hasattr(self, "skip_silence_processor") and self.skip_silence_processor.enabled:
                 lead_ms = self.skip_silence_processor.detect_leading_silence(x[0])
                 if lead_ms > 200:
@@ -1523,13 +1669,27 @@ class Win(QMainWindow):
 
 
     def toggle(self):
-        if self.p.playbackState()==QMediaPlayer.PlaybackState.PlayingState:self.p.pause()
-        elif self.p.source().isEmpty():
-            if self.rows:self.i=max(0,self.i); self.playrow(self.i)
-        else:self.p.play()
+        st = self.p.playbackState()
+        if st == QMediaPlayer.PlaybackState.PlayingState:
+            self.p.pause()
+        elif not self.p.source().isEmpty():
+            self.p.play()
+        elif self.local_current and self.local_current.get("path") and Path(self.local_current["path"]).exists():
+            path = self.local_current["path"]
+            self.p.setSource(QUrl.fromLocalFile(path)); self.p.play()
+        elif 0 <= self.i < len(self.rows):
+            self.playrow(self.i)
+        elif self.rows:
+            self.i = max(0, min(self.i if self.i >= 0 else 0, len(self.rows) - 1))
+            self.playrow(self.i)
+        else:
+            self.statusBar().showMessage("No hay canciones para reproducir. Añade música o selecciona una canción.", 3000)
 
     def set_volume(self,x):
-        self.base_volume=x/100; self._apply_output_volume()
+        self.base_volume=max(0.0,min(1.0,float(x)/100.0))
+        self._apply_output_volume()
+        if hasattr(self,"volLabel") and not self.au.isMuted():
+            self.volLabel.setText(f"{int(round(self.base_volume*100))}%")
 
     def _peek_next_local(self):
         """Determina qué sonará después sin avanzar el estado, para poder precargarlo
@@ -1582,6 +1742,7 @@ class Win(QMainWindow):
             if not (0<=ni<len(self.rows)):self.next();return
             self.i=ni; x=self.rows[ni]
         self.stream_current=None; self.local_current={"path":x[0],"title":x[1],"artist":x[2],"album":x[3]}
+        self._fallback_duration_ms=int((x[6] if len(x)>6 and x[6] else 0)*1000)
         self.p.stop(); self.p.setSource(QUrl.fromLocalFile(x[0])); self.p.play()
         QTimer.singleShot(60,lambda pos=carry_pos:self.p.setPosition(pos))
         self._apply_output_volume()
@@ -1601,15 +1762,28 @@ class Win(QMainWindow):
             self.d.skip(self.rows[self.i][0])
         if self.rows:
             self.i=next_index(self.i,len(self.rows),self.shuffle,self.repeat,respect_repeat=False)
+            if self.i < 0: self.i = 0
             self.playrow(self.i); return
         # 3) Si solo había una pista local reproduciéndose, la repetimos.
         if self.local_current and self.local_current.get("path"):
             path=self.local_current["path"]
-            self.p.setSource(QUrl.fromLocalFile(path)); self.p.play()
+            self.p.stop(); self.p.setSource(QUrl.fromLocalFile(path)); self.p.play()
+            self._last_pos_ms=0; self._last_pos_time=time.time()
             self.update_playing_indicator()
 
     def prev(self):
-        if self.rows:self.i=prev_index(self.i,len(self.rows)); self.playrow(self.i)
+        if self.rows:
+            if self.i < 0:
+                self.i = len(self.rows) - 1
+            else:
+                self.i = prev_index(self.i, len(self.rows))
+                if self.i < 0: self.i = 0
+            self.playrow(self.i)
+        elif self.local_current and self.local_current.get("path"):
+            path=self.local_current["path"]
+            self.p.stop(); self.p.setSource(QUrl.fromLocalFile(path)); self.p.play()
+            self._last_pos_ms=0; self._last_pos_time=time.time()
+            self.update_playing_indicator()
 
     def _list_item_clicked(self,item):
         # Ctrl/Shift-click está extendiendo la selección para una acción en
@@ -1647,7 +1821,10 @@ class Win(QMainWindow):
         # poder marcar favorito una canción de la lista sin tenerla sonando.
         p=(self.local_current.get("path") if self.local_current else None) or self.selected()
         if p:
-            self.d.fav(p); self.refresh()
+            self.d.fav(p)
+            # No cerrar letras ni el panel de Spotify al marcar favorito.
+            if not (getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible()) and not (getattr(self,"spotifyPanel",None) and self.spotifyPanel.isVisible()):
+                self.refresh()
             self.update_fav_btn()
             self.statusBar().showMessage("Favorito actualizado",2200)
         else:
@@ -1713,7 +1890,7 @@ class Win(QMainWindow):
         if not is_stream:
             fixmeta=m.addAction("Corregir metadatos (MusicBrainz)")
             rm=m.addMenu("Calificación");acts=[rm.addAction("Sin calificación")]+[rm.addAction("★"*i) for i in range(1,6)]
-            vmenu=m.addMenu("Vídeo de YouTube");vauto=vmenu.addAction("Buscar automáticamente");vchoose=vmenu.addAction("Elegir otro vídeo");vclear=vmenu.addAction("Quitar asociación")
+            vmenu=m.addMenu("Vídeo local");vauto=vmenu.addAction("Buscar vídeo junto al audio");vchoose=vmenu.addAction("Elegir vídeo…");vclear=vmenu.addAction("Quitar asociación")
         x=m.exec(self.list.mapToGlobal(pos))
         if x==play:self.activate()
         elif x==fixmeta:self.show_metadata_fix(p)
@@ -1770,10 +1947,74 @@ class Win(QMainWindow):
             elif x in acts:self.d.rate(p,acts.index(x));self.refresh()
 
 
+    VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mpg", ".mpeg", ".wmv"}
+
+    def find_local_video(self, auto=True, on_done=None):
+        """Busca un vídeo local en la misma carpeta que la canción actual."""
+        cur = self.local_current or {}
+        path = cur.get("path")
+        found = None
+        if path:
+            p = Path(path)
+            stem = p.stem.strip().lower()
+            try:
+                candidates = sorted(
+                    (c for c in p.parent.iterdir()
+                     if c.is_file() and c.suffix.lower() in self.VIDEO_EXTS and c.stem.strip().lower() == stem),
+                    key=lambda c: c.name.lower(),
+                )
+                if candidates:
+                    found = candidates[0]
+            except Exception:
+                found = None
+        if found:
+            self.d.set_local_video(path, {
+                "id": "local:" + str(found),
+                "title": found.stem,
+                "artist": cur.get("artist", ""),
+                "thumb": "",
+            })
+        if on_done:
+            try: on_done(bool(found))
+            except Exception: pass
+        return found
+
+    def choose_local_video(self):
+        """Asocia manualmente un archivo de vídeo local a la canción actual."""
+        cur = self.local_current or {}
+        path = cur.get("path")
+        if not path:
+            self.statusBar().showMessage("Reproduce o selecciona una canción primero", 2800)
+            return
+        start_dir = str(Path(path).parent) if Path(path).exists() else ""
+        f, _ = QFileDialog.getOpenFileName(
+            self, "Elegir vídeo local", start_dir,
+            "Vídeos (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mpg *.mpeg *.wmv);;Todos (*)",
+        )
+        if not f:
+            return
+        frame = Path(f)
+        self.d.set_local_video(path, {
+            "id": "local:" + f,
+            "title": frame.stem,
+            "artist": cur.get("artist", ""),
+            "thumb": "",
+        })
+        self.statusBar().showMessage(f"Vídeo asociado: {frame.name}", 3000)
+
     def start_radio(self,artist,title=""):
-        q=(artist+" "+title+" canciones similares").strip()
-        self.nav("Streaming");self.search.setText(q);self.search_youtube()
-        self.statusBar().showMessage("Radio iniciada · preparando canciones relacionadas",3000)
+        # Radio 100% local: prioriza canciones del mismo artista/género en la biblioteca.
+        artist = (artist or "").strip()
+        title = (title or "").strip()
+        self.nav("Canciones")
+        if artist:
+            self.search.setText(artist)
+            self.statusBar().showMessage(f"Radio local · canciones de {artist}", 3000)
+        elif title:
+            self.search.setText(title)
+            self.statusBar().showMessage("Radio local iniciada", 3000)
+        else:
+            self.statusBar().showMessage("Reproduce o selecciona una canción para iniciar la radio local", 3000)
 
     def show_lyrics(self,artist,title):
         if not artist or not title:
@@ -1791,15 +2032,49 @@ class Win(QMainWindow):
             dlg.exec()
         rep.finished.connect(done)
 
-    def show_track_info(self,row,stream=False):
-        if stream:
-            text=f"Título: {row.get('title','')}\\nArtista: {row.get('artist','')}\\nFuente: YouTube\\nDuración: {int(row.get('duration',0))//60}:{int(row.get('duration',0))%60:02d}\\nID: {row.get('id','')}"
+    def show_current_track_info(self):
+        path = (self.local_current.get("path") if self.local_current else None) or self.selected()
+        if not path:
+            self.statusBar().showMessage("Reproduce o selecciona una canción para ver su información.", 2800)
+            return
+        row = next((r for r in self.d.songs() if r[0] == path), None)
+        if not row:
+            cur = self.local_current or {}
+            row = (path, cur.get("title", Path(path).stem), cur.get("artist", "Desconocido"),
+                   cur.get("album", "Desconocido"), "", "", 0, 0, 0)
+        self.show_track_info(row, stream=False)
+
+    def show_track_info(self, row=None, stream=False):
+        if row is None or isinstance(row, bool):
+            self.show_current_track_info()
+            return
+        if stream and isinstance(row, dict):
+            text = (
+                f"Título: {row.get('title','')}\n"
+                f"Artista: {row.get('artist','')}\n"
+                f"Duración: {int(row.get('duration',0))//60}:{int(row.get('duration',0))%60:02d}"
+            )
         else:
-            path,title,artist,album,genre,year,duration,fav,rating=row
-            try:size=Path(path).stat().st_size/1024/1024
-            except Exception:size=0
-            text=f"Título: {title}\\nArtista: {artist}\\nÁlbum: {album}\\nAño: {year}\\nGénero: {genre}\\nDuración: {int(duration)//60}:{int(duration)%60:02d}\\nValoración: {rating}/5\\nTamaño: {size:.1f} MB\\nRuta: {path}"
-        QMessageBox.information(self,"Información de la canción",text)
+            path, title, artist, album, genre, year, duration, fav, rating = row
+            try:
+                size = Path(path).stat().st_size / 1024 / 1024
+            except Exception:
+                size = 0
+            fmt = self.formatLabel.text() if hasattr(self, "formatLabel") else ""
+            qual = self.qualityBadge.text() if hasattr(self, "qualityBadge") else ""
+            text = (
+                f"Título: {title}\n"
+                f"Artista: {artist}\n"
+                f"Álbum: {album}\n"
+                f"Año: {year or '—'}\n"
+                f"Género: {genre or '—'}\n"
+                f"Duración: {int(duration)//60}:{int(duration)%60:02d}\n"
+                f"Formato: {fmt}  ({qual})\n"
+                f"Valoración: {rating}/5\n"
+                f"Tamaño: {size:.1f} MB\n"
+                f"Ruta: {path}"
+            )
+        QMessageBox.information(self, "Información de la canción", text)
 
     # ---- Descubrimiento de artistas similares -----------------------------
     # ---- Limpieza de metadatos (MusicBrainz) -------------------------------
@@ -2082,9 +2357,22 @@ class Win(QMainWindow):
             callback(mbid)
         rep.finished.connect(handle)
 
+    def _on_duration_changed(self, d):
+        if d and d > 0:
+            self._fallback_duration_ms = int(d)
+            self.sl.setMaximum(int(d))
+        dur_ms = int(d or getattr(self, "_fallback_duration_ms", 0) or 0)
+        if hasattr(self, "tt"):
+            self.tt.setText(f"{dur_ms // 60000}:{(dur_ms // 1000) % 60:02d}")
+
     def pos(self,p):
         self._last_pos_ms=p; self._last_pos_time=time.time()
-        self.sl.setValue(p); d=self.p.duration(); f=lambda x:f"{x//60000}:{(x//1000)%60:02d}"; self.tm.setText(f(p)); self.tt.setText(f(d))
+        d=self.p.duration() or getattr(self,"_fallback_duration_ms",0)
+        if d and d != self.sl.maximum():
+            self.sl.blockSignals(True); self.sl.setMaximum(int(d)); self.sl.blockSignals(False)
+        if not getattr(self,"_slider_dragging",False):
+            self.sl.blockSignals(True); self.sl.setValue(p); self.sl.blockSignals(False)
+            f=lambda x:f"{x//60000}:{(x//1000)%60:02d}"; self.tm.setText(f(p)); self.tt.setText(f(d))
         if not self.stream_current and d>0 and not self.crossfade_started:
             if self.crossfade and p>=max(0,d-self.crossfade_ms): self._begin_crossfade()
             elif self.gapless and p>=max(0,d-GAPLESS_MS): self._begin_crossfade(GAPLESS_MS)
@@ -2096,17 +2384,14 @@ class Win(QMainWindow):
     def toggle_lyrics(self,checked):
         if checked:
             self._pre_lyrics_hero=self.hero.isVisible();self._pre_lyrics_cards=self.cards.isVisible()
+            self._lyrics_was_spotify=bool(getattr(self,"spotifyPanel",None) and self.spotifyPanel.isVisible())
+            if self._lyrics_was_spotify:
+                self.spotifyPanel.hide()
             self.hero.hide();self.cards.hide();self.section.hide();self.list.hide();self.lyricsPanel.show()
-            # El panel acaba de hacerse visible: su geometría todavía no está
-            # asentada por Qt en este mismo tick (viewport().width() daría un
-            # valor viejo/por defecto). Diferimos la carga un ciclo de evento
-            # para que el layout ya esté resuelto y las líneas no salgan
-            # amontonadas la primera vez que se abre.
             QTimer.singleShot(0,self.load_lyrics_for_current)
+            QTimer.singleShot(0,self._fit_all_lyric_labels)
         else:
-            self.lyricsPanel.hide();self.section.show();self.list.show()
-            self.hero.setVisible(getattr(self,"_pre_lyrics_hero",self.view=="Inicio"))
-            self.cards.setVisible(getattr(self,"_pre_lyrics_cards",self.view=="Inicio"))
+            self._close_lyrics_panel(restore=True)
 
     def _clear_lyrics_layout(self):
         while self.lyricsLayout.count():
@@ -2114,13 +2399,23 @@ class Win(QMainWindow):
             if w:w.deleteLater()
         self._lyrics_labels=[]
 
-    def _make_lyric_label(self,text):
-        lbl=KaraokeLabel(text)
-        lbl.setObjectName("lyricLine");lbl.setWordWrap(True);lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # El ancho máximo se fija en _fit_lyric_label (tras el layout real),
-        # no aquí: fijarlo en el momento de crear la etiqueta usaba un ancho
-        # de viewport obsoleto y producía líneas amontonadas/recortadas.
+    def _make_lyric_label(self,text,timestamp=-1.0):
+        lbl=KaraokeLabel(text, timestamp=timestamp)
+        lbl.setObjectName("lyricLine");lbl.setWordWrap(True)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        if timestamp >= 0:
+            lbl.clicked.connect(self._seek_to_lyric)
         return lbl
+
+    def _seek_to_lyric(self, ts: float):
+        if ts >= 0:
+            offset = getattr(self, "lyrics_offset", 0.0)
+            target_ms = max(0, int(round((ts + offset) * 1000)))
+            if not self.p.source().isEmpty():
+                self.p.setPosition(target_ms)
+                self._last_pos_ms = target_ms
+                self._last_pos_time = time.time()
+            self._update_lyrics_highlight(target_ms)
 
     def _adjust_lyrics_offset(self,delta):
         self.lyrics_offset=round(getattr(self,"lyrics_offset",0.0)+delta,2)
@@ -2145,21 +2440,40 @@ class Win(QMainWindow):
 
 
     def _fit_lyric_label(self,lb):
-        """Fija el ancho máximo con la geometría YA asentada del panel y
-        recalcula la altura según ese ancho. Se hace aquí (no al crear la
-        etiqueta) porque justo al abrir el panel de letras Qt todavía no le
-        había dado su tamaño final; calcularlo en ese momento usaba un ancho
-        de viewport obsoleto y las líneas salían amontonadas/recortadas
-        hasta que algo más disparaba un nuevo layout (p. ej. cambiar de
-        canción). También corre en cada resize para que el ajuste de línea
-        siga siendo correcto si la ventana cambia de tamaño."""
-        vw=self.lyricsScroll.viewport().width()
-        lb.setMaximumWidth(max(320,vw-64) if vw>0 else 860)
-        w=lb.width()
-        if w>0:lb.setFixedHeight(lb.heightForWidth(w))
+        """Fija el ancho máximo con la geometría del panel y recalcula la
+        altura según el ancho real que tendrá la etiqueta dentro del layout.
+        Se ejecuta tras abrir el panel, al crear cada letra y en cada resize
+        para que el texto nunca quede amontonado ni recortado."""
+        if lb is None:
+            return
+        try:
+            vw=self.lyricsScroll.viewport().width()
+        except Exception:
+            vw=0
+        margins = 52
+        target_w = max(280, vw - 64) if vw > 0 else 860
+        lb.setMaximumWidth(target_w)
+        try:
+            effective_w = target_w
+            h = lb.heightForWidth(effective_w)
+            if h is None or h <= 0:
+                h = lb.fontMetrics().boundingRect(0, 0, effective_w, 10000,
+                    int(Qt.TextFlag.TextWordWrap), lb.text()).height() + 16
+            lb.setFixedHeight(max(42, int(h) + 6))
+        except Exception:
+            pass
 
     def _fit_all_lyric_labels(self):
-        for lb in self._lyrics_labels:self._fit_lyric_label(lb)
+        for lb in getattr(self, "_lyrics_labels", []):
+            self._fit_lyric_label(lb)
+
+    def _after_lyrics_layout(self, recenter=False):
+        if not (getattr(self, "lyricsPanel", None) and self.lyricsPanel.isVisible()):
+            return
+        self._fit_all_lyric_labels()
+        if recenter:
+            self._lyrics_scroll_idx = -2
+        self._update_lyrics_highlight(getattr(self, "_last_pos_ms", 0))
 
     def _show_lyrics_loading(self):
         self._clear_lyrics_layout();self.lyricsScroll.hide()
@@ -2181,6 +2495,8 @@ class Win(QMainWindow):
 
     def _apply_output_volume(self):
         self.au.setVolume(max(0.0,min(1.0,self.base_volume*getattr(self,"_gain_mult",1.0))))
+        if hasattr(self,"volLabel") and not self.au.isMuted():
+            self.volLabel.setText(f"{int(round(self.base_volume*100))}%")
 
     def _on_player_error(self,error,error_string):
         if error==QMediaPlayer.Error.NoError:return
@@ -2491,48 +2807,89 @@ class Win(QMainWindow):
             except Exception:pass
             if token==self._lyrics_token:self._show_lyrics_empty("No se encontraron letras para esta canción.")
 
-    def _apply_plain_lyrics(self,text,token):
+    def _render_plain_lyrics(self,text,token):
         if token!=self._lyrics_token:return
-        self._clear_lyrics_layout();self.lyricsEmpty.hide();self.lyricsScroll.show()
+        self._clear_lyrics_layout();self.lyricsLayout.setSpacing(12)
+        self.lyricsEmpty.hide();self.lyricsScroll.show()
         note=QLabel("Letra sin sincronización disponible");note.setObjectName("lyricsBadge");self.lyricsLayout.addWidget(note)
-        display_text = text
-        if getattr(self, "translate_lyrics", False):
-            try:
-                from sakukelly.lyrics.translator import get_lyrics_translator
-                translator = get_lyrics_translator(to_code=getattr(self, "lyrics_target_lang", "es"))
-                if translator.is_available():
-                    display_text = translator.translate_lrc_text(text, bilingual=True)
-                else:
-                    self.statusBar().showMessage("Argos Translate no está disponible (instala argostranslate)", 4000)
-            except Exception as e:
-                logging.getLogger("sakukelly").warning(f"Error traduciendo letras plain: {e}")
-        for line in display_text.splitlines():
+        for line in str(text or "").splitlines():
             line=line.strip()
             if not line:continue
             lbl=self._make_lyric_label(line)
-            self.lyricsLayout.addWidget(lbl)
-        self._lyrics_lines=[];self._lyrics_synced=False;self._lyrics_current_idx=-1
+            self.lyricsLayout.addWidget(lbl);self._lyrics_labels.append(lbl)
+        self._lyrics_lines=[];self._lyrics_synced=False;self._lyrics_current_idx=-1;self._lyrics_scroll_idx=-2
+        QTimer.singleShot(0,lambda t=token:self._fit_all_lyric_labels())
+        QTimer.singleShot(120,self._fit_all_lyric_labels)
+        try:self.lyricsScroll.verticalScrollBar().setValue(0)
+        except Exception:pass
 
-    def _apply_lyrics(self,lines,synced,token):
-        if token!=self._lyrics_token:return
-        self._clear_lyrics_layout();self.lyricsEmpty.hide();self.lyricsScroll.show()
-        display_lines = lines
-        if getattr(self, "translate_lyrics", False):
+    def _start_async_translation(self,synced,payload,token):
+        """Traduce en segundo plano para no bloquear la interfaz (Argos puede
+        tardar varios segundos la primera vez que carga sus modelos)."""
+        from sakukelly.lyrics.translator import get_lyrics_translator
+        lang=getattr(self,"lyrics_target_lang","es")
+        self._lyrics_pending_translation=(token,bool(synced))
+        self.statusBar().showMessage("Traduciendo letra en segundo plano…",2500)
+        bridge=self._translation_bridge
+        def worker():
+            result=payload
+            available=False
             try:
-                from sakukelly.lyrics.translator import get_lyrics_translator
-                translator = get_lyrics_translator(to_code=getattr(self, "lyrics_target_lang", "es"))
-                if translator.is_available():
-                    display_lines = translator.translate_lrc_lines(lines, bilingual=True)
-                else:
-                    self.statusBar().showMessage("Argos Translate no está disponible (instala argostranslate)", 4000)
-            except Exception as e:
-                logging.getLogger("sakukelly").warning(f"Error traduciendo letras sync: {e}")
-        for _,text in display_lines:
-            lbl=self._make_lyric_label(text)
-            lbl.setProperty("current",False);self.lyricsLayout.addWidget(lbl);self._lyrics_labels.append(lbl)
-        self._lyrics_lines=display_lines;self._lyrics_synced=synced;self._lyrics_current_idx=-1
+                translator=get_lyrics_translator(to_code=lang)
+                available=bool(translator.is_available())
+                if available:
+                    if synced:
+                        result=translator.translate_lrc_lines(payload,bilingual=True)
+                    else:
+                        result=translator.translate_plain_text(payload,bilingual=True)
+            except Exception as exc:
+                logging.getLogger("sakukelly").warning(f"Error traduciendo letras: {exc}")
+                available=False
+            try:
+                bridge.finished.emit(token,int(bool(synced)),result,available)
+            except RuntimeError:
+                pass
+        threading.Thread(target=worker,daemon=True).start()
+
+    def _on_lyrics_translation_done(self,token,synced,payload,available):
+        if token!=self._lyrics_token:return
+        self._lyrics_pending_translation=None
+        if not available:
+            self.statusBar().showMessage("Argos Translate no está disponible (instala argostranslate)",4000)
+            return
+        if synced:
+            self._render_synced_lyrics(payload)
+        else:
+            self._render_plain_lyrics(payload,token)
+        self.statusBar().showMessage("Traducción lista",2000)
+
+    def _apply_plain_lyrics(self,text,token,translated=False):
+        if token!=self._lyrics_token:return
+        if getattr(self,"translate_lyrics",False) and not translated:
+            # Muestra la letra original al instante y traduce sin congelar la UI.
+            self._render_plain_lyrics(text,token)
+            self._start_async_translation(0,text,token)
+            return
+        self._render_plain_lyrics(text,token)
+
+    def _render_synced_lyrics(self,display_lines):
+        self._clear_lyrics_layout();self.lyricsLayout.setSpacing(18)
+        self.lyricsEmpty.hide();self.lyricsScroll.show()
+        for ts,text in display_lines:
+            lbl=self._make_lyric_label(text, timestamp=ts)
+            lbl.set_distance(2);self.lyricsLayout.addWidget(lbl);self._lyrics_labels.append(lbl)
+        self._lyrics_lines=display_lines;self._lyrics_synced=True;self._lyrics_current_idx=-2
         self._lyrics_scroll_idx=-2;self._lyr_tick=0
-        QTimer.singleShot(0,self._fit_all_lyric_labels)
+        QTimer.singleShot(0,lambda:self._after_lyrics_layout(recenter=True))
+        QTimer.singleShot(160,lambda:self._after_lyrics_layout(recenter=True))
+
+    def _apply_lyrics(self,lines,synced,token,translated=False):
+        if token!=self._lyrics_token:return
+        if getattr(self,"translate_lyrics",False) and not translated:
+            self._render_synced_lyrics(lines)
+            self._start_async_translation(1,list(lines),token)
+            return
+        self._render_synced_lyrics(lines)
 
     def _tick_lyrics_smooth(self):
         if not getattr(self, "lyricsPanel", None) or not self.lyricsPanel.isVisible():
@@ -2549,7 +2906,8 @@ class Win(QMainWindow):
         panel_visible=bool(getattr(self,"lyricsPanel",None) and self.lyricsPanel.isVisible())
         if not panel_visible:return
         offset=getattr(self,"lyrics_offset",0.0)
-        t=(ms/1000.0)+offset
+        # offset positivo retrasa la letra (aparece más tarde), negativo la adelanta.
+        t=(ms/1000.0)-offset
         idx=-1
         for i,(ts,_) in enumerate(self._lyrics_lines):
             if ts<=t:idx=i
@@ -2562,17 +2920,21 @@ class Win(QMainWindow):
             progress=max(0.0,min(1.0,(t-t_start)/dur))
 
         _t=THEMES.get(self.theme, THEMES["noche"])
-        acc1=_t.get("accent","#7c3aed"); acc2=_t.get("accent2","#a78bfa")
-        dim_c=_t.get("dim","rgba(255,255,255,0.45)")
+        # Apple Music: la línea activa es nítida/blanca (color de texto del tema)
+        # y las cercanas usan el color atenuado del tema.
+        acc1=_t.get("text","#FFFFFF"); acc2=_t.get("text","#FFFFFF")
+        dim_c=_t.get("dim","#9A9AA2")
 
         if idx!=self._lyrics_current_idx:
-            old=self._lyrics_current_idx;self._lyrics_current_idx=idx
-            if 0<=old<len(self._lyrics_labels):
-                lb=self._lyrics_labels[old]
+            self._lyrics_current_idx=idx
+            for i,lb in enumerate(self._lyrics_labels):
+                signed=(i-idx) if idx>=0 else (i+2)
                 if isinstance(lb, KaraokeLabel):
-                    lb.set_active_progress(False,0.0,accent1=acc1,accent2=acc2,dim_color=dim_c)
+                    lb.set_distance(signed)
+                    if i!=idx:
+                        lb.set_active_progress(False,0.0,accent1=acc1,accent2=acc2,dim_color=dim_c)
                 else:
-                    lb.setProperty("current",False);lb.update()
+                    lb.setProperty("current", i==idx);lb.update()
                 self._fit_lyric_label(lb)
 
         if 0<=idx<len(self._lyrics_labels):
@@ -2586,11 +2948,13 @@ class Win(QMainWindow):
 
     def _scroll_to_lyric(self,label):
         bar=self.lyricsScroll.verticalScrollBar()
-        target=label.pos().y()-max(0,(self.lyricsScroll.viewport().height()//2)-label.height()//2)
+        # Encuadre estilo Apple Music: verso activo al ~38% desde arriba.
+        anchor=int(self.lyricsScroll.viewport().height()*0.38)
+        target=label.pos().y()-max(0,anchor-label.height()//2)
         target=max(bar.minimum(),min(bar.maximum(),target))
         if getattr(self,"_lyrics_anim",None) and self._lyrics_anim.state()==QPropertyAnimation.State.Running:
             self._lyrics_anim.stop()
-        anim=QPropertyAnimation(bar,b"value",self);anim.setDuration(320);anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim=QPropertyAnimation(bar,b"value",self);anim.setDuration(420);anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.setStartValue(bar.value());anim.setEndValue(target);anim.start()
         self._lyrics_anim=anim
 
@@ -2656,5 +3020,5 @@ class Win(QMainWindow):
                 self.statusBar().showMessage("Sleep Timer: reproducción detenida al terminar la pista",5000)
                 return
             if self.crossfade_started:return
-            if self.repeat:self.p.setPosition(0); self.p.play()
+            if self.repeat and not self.shuffle:self.p.setPosition(0); self.p.play()
             else:self.next()

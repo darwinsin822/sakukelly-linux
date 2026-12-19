@@ -381,16 +381,13 @@ def rechord_qss(theme_name: str = "rechord", opacity: float = 0.88, contrast: fl
         background:transparent;
         border:0;
     }}
-    QLabel#lyricLine {{
-        color:{_rgba(text, 0.56)};
-        font-size:19px;
-        font-weight:700;
-        padding:4px 8px;
-    }}
-    QLabel#lyricLine[current="true"] {{
-        color:{text};
-        font-size:27px;
-        font-weight:800;
+    /* El tamaño, peso y color de cada verso se pintan dinámicamente en
+       KaraokeLabel.paintEvent (Apple Music); evitamos que el QSS pise la
+       QFont de la etiqueta activa. */
+    QLabel#lyricLine, QLabel#lyricLine[current="true"] {{
+        background:transparent;
+        border:0;
+        padding:0;
     }}
     #lyricsEmpty {{
         color:{dim};

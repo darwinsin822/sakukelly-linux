@@ -16,16 +16,21 @@ else
   echo "  ✔ [PASS] 0 rutas privadas absolutas detectadas."
 fi
 
-echo "🧪 [2/4] Validando sintaxis de scripts de empaquetado..."
+echo "🧪 [2/5] Validando sintaxis de scripts de empaquetado..."
 bash -n "$REPO_DIR/scripts/build_deb.sh"
-echo "  ✔ [PASS] scripts/build_deb.sh sintaxis correcta."
+bash -n "$REPO_DIR/scripts/build_appimage.sh"
+echo "  ✔ [PASS] scripts de empaquetado sintácticamente correctos."
 
-echo "🧪 [3/4] Ejecutando suite de pruebas unitarias (Python unittest)..."
+echo "🧪 [3/5] Verificando sintaxis de todos los módulos Python..."
+python3 -m compileall -q "$REPO_DIR/app.py" "$REPO_DIR/sakukelly" "$REPO_DIR/tests"
+echo "  ✔ [PASS] Sintaxis Python correcta."
+
+echo "🧪 [4/5] Ejecutando suite de pruebas unitarias (Python unittest)..."
 cd "$REPO_DIR"
 python3 -m unittest discover -s tests -p "test_*.py" -v
 echo "  ✔ [PASS] Suite completa de pruebas unitarias superada exitosamente."
 
-echo "🧪 [4/4] Verificando punto de entrada de la aplicación..."
+echo "🧪 [5/5] Verificando punto de entrada de la aplicación..."
 python3 -c "import ast; ast.parse(open('app.py').read()); print('  ✔ [PASS] app.py AST válido.')"
 
 echo ""

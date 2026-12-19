@@ -48,5 +48,15 @@ class TestLyricsTranslator(unittest.TestCase):
         self.assertIn("Somos los campeones", out_lrc)
         self.assertIn("[00:20.00]", out_lrc)
 
+    def test_translate_plain_text_preserves_blank_lines_and_bilingual_lyrics(self):
+        translator = ArgosLyricsTranslator()
+        translator._translation_cache["Hello"] = "Hola"
+
+        self.assertEqual(
+            translator.translate_plain_text("Hello\n\n♪", bilingual=True),
+            "Hello  —  Hola\n\n♪",
+        )
+        self.assertEqual(translator.translate_plain_text(""), "")
+
 if __name__ == "__main__":
     unittest.main()

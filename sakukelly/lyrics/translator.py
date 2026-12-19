@@ -98,6 +98,22 @@ class ArgosLyricsTranslator:
             out.append((ts, result_text))
         return out
 
+    def translate_plain_text(self, text, bilingual=False):
+        """Traduce una letra sin sincronización, verso a verso."""
+        if not text:
+            return ""
+        out = []
+        for line in text.splitlines():
+            if not line.strip():
+                out.append(line)
+                continue
+            translated = self.translate_phrase(line)
+            if bilingual and translated != line and translated:
+                out.append(f"{line}  —  {translated}")
+            else:
+                out.append(translated or line)
+        return "\n".join(out)
+
     def translate_lrc_text(self, lrc_text, bilingual=False):
         """Traduce una cadena en formato .lrc completo preservando todos los tags [mm:ss.xx]."""
         if not lrc_text:

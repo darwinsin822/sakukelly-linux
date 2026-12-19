@@ -2,8 +2,9 @@
 set -e
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORK_DIR="${TMPDIR:-/tmp}/sakukelly-work"
-OUTPUT_DEB="${REPO_DIR}/sakukelly_7.1.2-1_all.deb"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sakukelly-work.XXXXXX")"
+OUTPUT_DEB="${REPO_DIR}/sakukelly_7.2.0-1_all.deb"
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "=== 1. Ejecutando Pruebas Automatizadas ==="
 python3 -m unittest discover -s "$REPO_DIR/tests" -p "test_*.py" -v
@@ -12,7 +13,6 @@ echo "=== 2. Verificando Sintaxis Python ==="
 python3 -m py_compile "$REPO_DIR/app.py" "$REPO_DIR"/sakukelly/*.py "$REPO_DIR"/sakukelly/*/*.py "$REPO_DIR"/tests/*.py
 
 echo "=== 3. Sincronizando Archivos al Árbol de Trabajo ==="
-rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/usr/share/sakukelly"
 mkdir -p "$WORK_DIR/usr/bin"
 mkdir -p "$WORK_DIR/usr/share/applications"
@@ -52,15 +52,15 @@ EOF
 INSTALLED_SIZE=$(du -sk "$WORK_DIR/usr" | awk '{print $1}')
 cat << EOF > "$WORK_DIR/DEBIAN/control"
 Package: sakukelly
-Version: 7.1.2-1
+Version: 7.2.0-1
 Section: sound
 Priority: optional
 Architecture: all
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Sakukelly Project <darwinsin822@users.noreply.github.com>
-Depends: python3, python3-pyqt6, python3-pyqt6.qtmultimedia, python3-dbus, ffmpeg
-Replaces: rechord (<< 7.1.2-1)
-Breaks: rechord (<< 7.1.2-1)
+Depends: python3, python3-pyqt6, python3-pyqt6.qtmultimedia, python3-dbus, python3-mutagen, ffmpeg
+Replaces: rechord (<< 7.2.0-1)
+Breaks: rechord (<< 7.2.0-1)
 Description: Reproductor de musica 100% local Sakukelly Music (ReChord Edition).
  Sakukelly Music es un reproductor de musica local escrito en Python 3 y PyQt6 con
  disco de vinilo fluido a 60 FPS sin hueco central, skins Poster y Tape Deck,

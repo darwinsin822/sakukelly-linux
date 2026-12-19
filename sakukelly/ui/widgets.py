@@ -10,8 +10,9 @@
 import json, re, math, time
 from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QMimeData, pyqtSignal, QTimer
 from PyQt6.QtGui import (
-    QColor, QPainter, QPainterPath, QPen, QBrush,
+    QColor, QFont, QPainter, QPainterPath, QPen, QBrush,
     QLinearGradient, QRadialGradient, QConicalGradient, QDrag, QPixmap, QImage,
+    QTextLayout, QTextOption,
 )
 from PyQt6.QtWidgets import (
     QLabel, QWidget, QListWidget, QFrame, QPushButton,
@@ -505,53 +506,245 @@ class TapeDeckWidget(QWidget):
 
 
 class KaraokeLabel(QLabel):
-    def __init__(self, text="", parent=None):
+    """Etiqueta de letra estilo Apple Music.
+
+    - Tipografía editorial grande, alineada a la izquierda y con jerarquía:
+      la línea activa crece y se ilumina; las cercanas tienen profundidad
+      media y las lejanas quedan atenuadas.
+    - Revelado karaoke progresiva palabra a palabra / línea a línea (según
+      el ajuste de línea real) con una base translúcida, igual que Apple Music.
+    - Clic (o toque) en cualquier verso para saltar a ese segundo (seek).
+    """
+
+    clicked = pyqtSignal(float)
+
+    @staticmethod
+    def _parse_qcolor(value, fallback: QColor) -> QColor:
+        if isinstance(value, QColor):
+            return QColor(value)
+        if isinstance(value, str):
+            s = value.strip()
+            m = re.match(r"rgba?\(([^)]+)\)", s.replace(" ", ""))
+            if m:
+                parts = [p for p in m.group(1).split(",") if p]
+                try:
+                    r, g, b = (int(float(parts[i])) for i in range(3))
+                    a = int(float(parts[3]) * 255) if len(parts) > 3 else 255
+                    return QColor(r, g, b, max(0, min(255, a)))
+                except Exception:
+                    return QColor(fallback)
+            c = QColor(s)
+            if c.isValid():
+                return c
+        return QColor(fallback)
+
+    def __init__(self, text="", parent=None, timestamp: float = -1.0):
         super().__init__(text, parent)
         self.setObjectName("lyricLine")
         self.setWordWrap(True)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.setContentsMargins(2, 6, 2, 6)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._timestamp = float(timestamp)
         self._progress = 0.0
         self._is_active = False
-        self._accent1 = "#FFFFFF"
-        self._accent2 = "#D1D1D6"
-        self._dim_color = QColor(200, 200, 210, 145)
+        self._distance = 99
+        self._signed_distance = 99
+        self._hovered = False
+        self._font_state = None
+        self._accent1 = QColor("#FFFFFF")
+        self._accent2 = QColor("#FFFFFF")
+        self._dim_color = QColor(154, 154, 162, 255)
+        self._set_font_for_state(2, 1)
+        self._update_interaction_cursor()
 
-    def set_active_progress(self, is_active, progress=0.0, accent1="#FFFFFF", accent2="#D1D1D6", dim_color="rgba(200,200,210,0.58)"):
-        changed = (self._is_active != is_active or abs(self._progress - progress) > 0.012)
-        self._is_active = is_active
-        self._progress = max(0.0, min(1.0, progress)) if is_active else 0.0
-        self._accent1 = accent1
-        self._accent2 = accent2
-        if isinstance(dim_color, QColor):
-            self._dim_color = dim_color
-        elif isinstance(dim_color, str):
-            m = re.search(r"rgba\((\d+),(\d+),(\d+),([\d.]+)\)", dim_color.replace(" ", ""))
-            if m:
-                self._dim_color = QColor(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(float(m.group(4)) * 255))
+    # -- interacción / estados ------------------------------------------
+    def _update_interaction_cursor(self):
+        if self._timestamp >= 0:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._timestamp >= 0:
+            self.clicked.emit(self._timestamp)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def _set_font_for_state(self, state: int, direction: int):
+        key = (state, direction)
+        changed = key != self._font_state
+        if changed:
+            self._font_state = key
+            f = QFont(self.font())
+            if state == 0:
+                f.setPixelSize(31); f.setWeight(QFont.Weight.Bold)
+            elif state == 1:
+                f.setPixelSize(25); f.setWeight(QFont.Weight.DemiBold)
             else:
-                self._dim_color = QColor(200, 200, 210, 145)
+                f.setPixelSize(21); f.setWeight(QFont.Weight.Medium)
+            self.setFont(f)
+            self.setProperty("current", state == 0)
+            self.setProperty("near", state == 1)
+            self.updateGeometry()
+        return changed
+
+    def set_distance(self, dist: int):
+        """`dist` es la distancia con signo respecto a la línea activa
+        (0 = activa, negativa = verso ya cantado, positiva = próximo verso).
+        Por compatibilidad también acepta distancias absolutas."""
+        signed = int(dist)
+        d = abs(signed)
+        state = 0 if d == 0 else (1 if d == 1 else 2)
+        changed = signed != self._signed_distance
+        self._signed_distance = signed
+        self._distance = d
+        font_changed = self._set_font_for_state(state, -1 if signed < 0 else 1)
+        if changed or font_changed:
+            self.update()
+        return changed
+
+    def set_active_progress(self, is_active, progress=0.0, accent1="#FFFFFF",
+                            accent2="#E5E5EA", dim_color="rgba(154,154,162,0.75)"):
+        new_progress = max(0.0, min(1.0, float(progress))) if is_active else 0.0
+        c1 = self._parse_qcolor(accent1, QColor("#FFFFFF"))
+        c2 = self._parse_qcolor(accent2 or accent1, c1)
+        dm = self._parse_qcolor(dim_color, QColor(154, 154, 162, 220))
+        changed = (
+            self._is_active != bool(is_active)
+            or abs(self._progress - new_progress) > 0.004
+            or self._accent1 != c1
+            or self._accent2 != c2
+            or self._dim_color != dm
+        )
+        self._is_active = bool(is_active)
+        self._progress = new_progress
+        self._accent1 = c1
+        self._accent2 = c2
+        self._dim_color = dm
         if changed:
             self.update()
 
+    # -- pintura ---------------------------------------------------------
+    def _build_layout(self, width: float):
+        layout = QTextLayout(self.text(), self.font())
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        opt.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        layout.setTextOption(opt)
+        layout.beginLayout()
+        y = 0.0
+        lines = []
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(1.0, width))
+            line.setPosition(QPointF(0.0, y))
+            y += line.height()
+            lines.append(line)
+        layout.endLayout()
+        return layout, lines, y
+
+    @staticmethod
+    def _line_text(full_text: str, line) -> str:
+        start = line.textStart()
+        length = line.textLength()
+        if start < 0 or length <= 0:
+            return ""
+        return full_text[start:start + length].rstrip("\n")
+
     def paintEvent(self, event):
-        if not self._is_active:
-            super().paintEvent(event)
-            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = self.rect()
-        text_flags = int(Qt.AlignmentFlag.AlignCenter) | int(Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextWordWrap)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         painter.setFont(self.font())
-        painter.setPen(self._dim_color)
-        painter.drawText(rect, text_flags, self.text())
+
+        rect = self.contentsRect()
+        if rect.width() <= 0 or rect.height() <= 0 or not self.text().strip():
+            painter.end()
+            return
+
+        _, lines, total_h = self._build_layout(float(rect.width()))
+        if not lines:
+            painter.end()
+            return
+
+        top_y = rect.y() + max(0.0, (rect.height() - total_h) / 2.0)
+        full_text = self.text()
+
+        if not self._is_active:
+            if self._timestamp < 0:
+                base_alpha = 178         # letra plana (sin timestamps): legible
+            elif self._distance == 1:
+                base_alpha = 168
+            elif self._signed_distance < 0:
+                base_alpha = 88          # versos ya cantados: más apagados
+            else:
+                base_alpha = 112         # próximos versos
+            if self._hovered:
+                base_alpha = min(235, base_alpha + 58)
+            col = QColor(self._dim_color)
+            col.setAlpha(base_alpha)
+            painter.setPen(col)
+            for line in lines:
+                text = self._line_text(full_text, line)
+                if not text:
+                    continue
+                baseline = top_y + line.y() + line.ascent()
+                painter.drawText(QPointF(rect.x() + line.x(), baseline), text)
+            painter.end()
+            return
+
+        # Línea activa: base translúcida + revelado secuencial por líneas.
+        base_col = QColor(self._accent1)
+        base_col.setAlpha(86)
+        painter.setPen(base_col)
+        for line in lines:
+            text = self._line_text(full_text, line)
+            if not text:
+                continue
+            baseline = top_y + line.y() + line.ascent()
+            painter.drawText(QPointF(rect.x() + line.x(), baseline), text)
+
         if self._progress > 0.0:
-            fill_w = max(1, int(rect.width() * self._progress))
-            painter.setClipRect(QRect(rect.x(), rect.y(), fill_w, rect.height()))
-            grad = QLinearGradient(float(rect.x()), 0.0, float(rect.x() + rect.width()), 0.0)
-            grad.setColorAt(0.0, QColor(self._accent1 or "#FFFFFF"))
-            grad.setColorAt(1.0, QColor(self._accent2 or "#D1D1D6"))
-            painter.setPen(QPen(QBrush(grad), 1.0))
-            painter.drawText(rect, text_flags, self.text())
+            widths = [max(0.0, line.naturalTextWidth()) for line in lines]
+            total_w = sum(widths)
+            remaining = total_w * self._progress
+            if total_w <= 0.0:
+                remaining = 0.0
+            painter.save()
+            for line, line_w in zip(lines, widths):
+                if remaining <= 0.0:
+                    break
+                text = self._line_text(full_text, line)
+                if not text or line_w <= 0.0:
+                    continue
+                frac = min(1.0, remaining / line_w)
+                clip = QRectF(rect.x() + line.x(), top_y + line.y(),
+                              max(1.0, line_w * frac), line.height() + 1.0)
+                painter.setClipRect(clip)
+                grad = QLinearGradient(float(rect.x() + line.x()), 0.0,
+                                       float(rect.x() + line.x() + max(1.0, line_w)), 0.0)
+                grad.setColorAt(0.0, QColor(self._accent1))
+                grad.setColorAt(0.55, QColor(self._accent1))
+                grad.setColorAt(1.0, QColor(self._accent2))
+                painter.setPen(QPen(QBrush(grad), 1.0))
+                baseline = top_y + line.y() + line.ascent()
+                painter.drawText(QPointF(rect.x() + line.x(), baseline), text)
+                remaining -= line_w
+            painter.restore()
         painter.end()
 
 
@@ -724,7 +917,7 @@ class MiniFloatingPlayer(QDialog):
         self.main_win = main_win
         self.setObjectName("miniPlayer")
         self.setWindowTitle("Sakukelly Music · Mini")
-        self.setFixedSize(360, 118)
+        self.setFixedSize(380, 118)
         self.setStyleSheet(mini_player_qss())
         lay = QHBoxLayout(self); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(12)
         self.art = QLabel("♪"); self.art.setFixedSize(78, 78); self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -732,18 +925,27 @@ class MiniFloatingPlayer(QDialog):
         lay.addWidget(self.art)
         col = QVBoxLayout(); col.setSpacing(4)
         self.title = QLabel("Nada reproduciéndose"); self.title.setStyleSheet("font-weight:700;font-size:13.5px;")
+        self.title.setWordWrap(False)
         self.artist = QLabel("Biblioteca local"); self.artist.setStyleSheet("color:#9A9AA2;font-size:11.5px;")
+        self.artist.setWordWrap(False)
         col.addWidget(self.title); col.addWidget(self.artist)
         ctr = QHBoxLayout(); ctr.setSpacing(6)
-        bp = QPushButton("⏮"); bp.clicked.connect(main_win.prev)
-        bt = QPushButton("⏯"); bt.clicked.connect(main_win.toggle)
-        bn = QPushButton("⏭"); bn.clicked.connect(main_win.next)
-        for b in (bp, bt, bn):
+        self.prev_btn = QPushButton("⏮"); self.prev_btn.setToolTip("Anterior"); self.prev_btn.clicked.connect(main_win.prev)
+        self.play_btn = QPushButton("▶"); self.play_btn.setToolTip("Reproducir / pausar"); self.play_btn.clicked.connect(main_win.toggle)
+        self.next_btn = QPushButton("⏭"); self.next_btn.setToolTip("Siguiente"); self.next_btn.clicked.connect(main_win.next)
+        for b in (self.prev_btn, self.play_btn, self.next_btn):
             b.setFixedHeight(32); ctr.addWidget(b)
         col.addLayout(ctr); lay.addLayout(col, 1)
         self.refresh()
 
     def refresh(self):
-        cur = getattr(self.main_win, "local_current", None) or {}
+        cur = getattr(self.main_win, "local_current", None) or getattr(self.main_win, "stream_current", None) or {}
         self.title.setText(cur.get("title") or "Nada reproduciéndose")
         self.artist.setText(cur.get("artist") or "Biblioteca local")
+        try:
+            playing = self.main_win.p.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        except Exception:
+            playing = False
+        if hasattr(self, "play_btn"):
+            self.play_btn.setText("⏸" if playing else "▶")
+            self.play_btn.setToolTip("Pausar" if playing else "Reproducir")

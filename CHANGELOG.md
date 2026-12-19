@@ -1,5 +1,18 @@
 # Changelog - Sakukelly Music
 
+## [7.2.0] - 2026-12-18
+
+### Interfaz, reproducción y letras
+- Navegación ampliada con cola, reproducciones recientes, Top Picks y estadísticas.
+- Controles de volumen/silencio, seek robusto, duración de respaldo y estado sincronizado del mini reproductor.
+- Letras estilo Apple Music con salto por línea y traducción asíncrona de letras sincronizadas y texto plano.
+- Sincronización de Shuffle/Repeat con MPRIS y correcciones de navegación entre biblioteca, letras y descargador.
+- Nuevas pruebas de regresión de interfaz, controles de reproducción y acciones locales.
+
+### Distribución y calidad
+- Versionado uniforme 7.2.0 para el paquete Debian y AppImage x86_64.
+- Dependencias Python declaradas y verificación automatizada en GitHub Actions.
+
 ## [6.6.0] - 2026-11-24 (MetroSpot & Risuko Edition)
 
 ### 🚀 Nuevas Características Principales

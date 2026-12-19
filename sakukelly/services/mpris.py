@@ -34,8 +34,14 @@ if DBUS_AVAILABLE:
             w=self.win
             try:
                 if prop=="Volume":w.set_volume(max(0,min(100,float(value)*100)))
-                elif prop=="LoopStatus":w.repeat=(str(value)=="Track")
-                elif prop=="Shuffle":w.shuffle=bool(value)
+                elif prop=="LoopStatus":
+                    rep=(str(value)=="Track")
+                    if hasattr(w,"_set_repeat"):w._set_repeat(rep)
+                    else:w.repeat=rep
+                elif prop=="Shuffle":
+                    shuf=bool(value)
+                    if hasattr(w,"_set_shuffle"):w._set_shuffle(shuf)
+                    else:w.shuffle=shuf
             except Exception:pass
 
         @dbus.service.method("org.freedesktop.DBus.Properties",in_signature="s",out_signature="a{sv}")

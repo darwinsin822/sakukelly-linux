@@ -2,9 +2,10 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APPDIR="${TMPDIR:-/tmp}/SakukellyMusic.AppDir"
-OUT_APPIMAGE="${REPO_DIR}/SakukellyMusic-7.1.2-x86_64.AppImage"
+APPDIR="$(mktemp -d "${TMPDIR:-/tmp}/SakukellyMusic.AppDir.XXXXXX")"
+OUT_APPIMAGE="${REPO_DIR}/SakukellyMusic-7.2.0-x86_64.AppImage"
 TOOL="/tmp/appimagetool-x86_64.AppImage"
+trap 'rm -rf "$APPDIR"' EXIT
 
 if [ ! -x "$TOOL" ]; then
   echo "Downloading appimagetool..."
@@ -13,7 +14,6 @@ if [ ! -x "$TOOL" ]; then
 fi
 
 echo "=== 1. Preparando SakukellyMusic.AppDir ==="
-rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/share/sakukelly"
 mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 mkdir -p "$APPDIR/usr/lib/python-packages"
@@ -24,9 +24,14 @@ find "$APPDIR/usr/share/sakukelly" -type f \( -name "*.pyc" -o -name "*.deb" -o 
 
 cp "$REPO_DIR/sakukelly/assets/sakukelly.svg" "$APPDIR/sakukelly.svg"
 cp "$REPO_DIR/sakukelly/assets/sakukelly.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/sakukelly.svg"
-ln -sf sakukelly.svg "$APPDIR/.DirIcon"
+if ! command -v convert >/dev/null 2>&1; then
+  echo "ImageMagick (convert) es necesario para generar el icono PNG del AppImage." >&2
+  exit 1
+fi
+convert -background none "$APPDIR/sakukelly.svg" -resize 256x256 "$APPDIR/sakukelly.png"
+cp "$APPDIR/sakukelly.png" "$APPDIR/.DirIcon"
 
-cat << 'EOF' > "$APPDIR/sakukelly.desktop"
+cat << 'EOF' > "$APPDIR/io.github.darwinsin822.sakukelly.desktop"
 [Desktop Entry]
 Version=1.0
 Type=Application
@@ -48,12 +53,40 @@ exec python3 "${HERE}/usr/share/sakukelly/app.py" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
+mkdir -p "$APPDIR/usr/share/applications"
+cp "$APPDIR/io.github.darwinsin822.sakukelly.desktop" \
+  "$APPDIR/usr/share/applications/io.github.darwinsin822.sakukelly.desktop"
+
+mkdir -p "$APPDIR/usr/share/metainfo"
+cat << 'EOF' > "$APPDIR/usr/share/metainfo/io.github.darwinsin822.sakukelly.appdata.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.darwinsin822.sakukelly</id>
+  <name>Sakukelly Music</name>
+  <summary>Reproductor de música local de alta fidelidad</summary>
+  <developer id="io.github.darwinsin822">
+    <name>Sakukelly Project</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>Reproductor de música local para Linux con biblioteca, listas, letras sincronizadas y controles de audio.</p>
+  </description>
+  <launchable type="desktop-id">io.github.darwinsin822.sakukelly.desktop</launchable>
+  <url type="homepage">https://github.com/darwinsin822/sakukelly-linux</url>
+  <provides>
+    <binary>sakukelly</binary>
+  </provides>
+</component>
+EOF
+
 if [ "${BUNDLE_DEPS:-0}" = "1" ]; then
   echo "=== 2. Empaquetando PyQt6 y mutagen en el AppImage ==="
   python3 -m pip install --upgrade --no-cache-dir --target "$APPDIR/usr/lib/python-packages" PyQt6 mutagen
 fi
 
 echo "=== 3. Construyendo AppImage ==="
+chmod -R a+rX "$APPDIR"
 ARCH=x86_64 "$TOOL" --appimage-extract-and-run "$APPDIR" "$OUT_APPIMAGE"
 chmod +x "$OUT_APPIMAGE"
 
