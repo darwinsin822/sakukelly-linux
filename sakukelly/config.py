@@ -46,7 +46,7 @@ EXT = {".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".opus", ".wma", ".ape",
 SETTINGS_FILE = HOME / "settings.json"
 APP_ID = "sakukelly"
 APP_NAME = "Sakukelly Music"
-APP_VERSION = "7.2.0"
+APP_VERSION = "7.2.1"
 SINGLE_INSTANCE_KEY = "sakukelly-single-instance-v1"
 
 COVER_CACHE = HOME / "covers"

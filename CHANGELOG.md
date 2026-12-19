@@ -1,5 +1,14 @@
 # Changelog - Sakukelly Music
 
+## [7.2.1] - 2026-12-18
+
+### Volumen y normalización
+- Salida inicial al 100% en vez del 78% previo; migra una sesión que aún guarde ese valor predeterminado.
+- ReplayGain/EBU R128 se activa una vez para instalaciones existentes y en instalaciones nuevas.
+- Análisis de sonoridad secuencial al iniciar y al activar la opción; desactivarlo sigue siendo posible desde Ajustes.
+- El mapeo de salida valida valores y respeta el límite real 0–100% de Qt, sin modificar el volumen maestro del sistema.
+- La normalización se presenta como objetivo aproximado de Spotify (−14 LUFS).
+
 ## [7.2.0] - 2026-12-18
 
 ### Interfaz, reproducción y letras

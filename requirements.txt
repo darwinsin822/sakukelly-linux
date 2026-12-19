@@ -1,4 +1,4 @@
-# Sakukelly Music v7.2.0 runtime and test dependencies
+# Sakukelly Music v7.2.1 runtime and test dependencies
 argostranslate>=1.9.0
 mutagen>=1.47.0
 PyQt6>=6.6.1

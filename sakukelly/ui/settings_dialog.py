@@ -163,12 +163,14 @@ class SettingsDialog(QDialog):
 
         self._hr(v)
         v.addWidget(self.label("VOLUMEN"))
-        self.normalize=QCheckBox("Normalizar volumen (ReplayGain, EBU R128)"); self.normalize.setChecked(self.parent.replaygain); self.normalize.toggled.connect(self.replaygain_changed); v.addWidget(self.normalize)
+        self.normalize=QCheckBox("Normalizar volumen al nivel Spotify (~−14 LUFS)"); self.normalize.setToolTip("Analiza tu biblioteca en segundo plano y ajusta cada pista evitando exceder el límite digital."); self.normalize.setChecked(self.parent.replaygain); self.normalize.toggled.connect(self.replaygain_changed); v.addWidget(self.normalize)
         rgrow=QHBoxLayout()
         done,total=self.parent.d.loudness_progress()
         self.rgLabel=QLabel(f"{done}/{total} canciones analizadas" if total else "Sin canciones en la biblioteca")
         self.rgLabel.setObjectName("hint"); rgrow.addWidget(self.rgLabel,1)
         rgscan=QPushButton("Analizar biblioteca"); rgscan.clicked.connect(self.start_rg_scan); rgrow.addWidget(rgscan)
+        rgstop=QPushButton("Detener"); rgstop.setToolTip("Detiene el análisis de sonoridad en segundo plano")
+        rgstop.clicked.connect(self.parent.stop_loudness_scan); rgrow.addWidget(rgstop)
         v.addLayout(rgrow)
 
         self._hr(v)
@@ -429,6 +431,7 @@ class SettingsDialog(QDialog):
         self.parent.replaygain=bool(on); self.parent.save_settings()
         self.parent._gain_mult=self.parent._gain_for_path(self.parent.local_current.get("path") if self.parent.local_current else None)
         self.parent._apply_output_volume()
+        if on:self.parent.start_loudness_scan()
     def start_rg_scan(self):
         self.parent.start_loudness_scan()
         done,total=self.parent.d.loudness_progress()

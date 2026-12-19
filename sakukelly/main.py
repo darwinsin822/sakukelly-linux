@@ -7,6 +7,7 @@ dispositivo de audio) y lanza la ventana principal.
 import sys
 from PyQt6.QtGui import QIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 try:
@@ -59,6 +60,10 @@ def main():
         instanceServer.listen(SINGLE_INSTANCE_KEY)
 
     w = Win(); w.show()
+    if w._audio_preferences_migrated:
+        w.save_settings()
+    if w.replaygain:
+        QTimer.singleShot(6000, w.start_loudness_scan)
     w._single_instance_server = instanceServer
 
     def _on_second_instance():

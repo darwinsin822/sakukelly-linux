@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APPDIR="$(mktemp -d "${TMPDIR:-/tmp}/SakukellyMusic.AppDir.XXXXXX")"
-OUT_APPIMAGE="${REPO_DIR}/SakukellyMusic-7.2.0-x86_64.AppImage"
+OUT_APPIMAGE="${REPO_DIR}/SakukellyMusic-7.2.1-x86_64.AppImage"
 TOOL="/tmp/appimagetool-x86_64.AppImage"
 trap 'rm -rf "$APPDIR"' EXIT
 

@@ -46,6 +46,12 @@ from sakukelly.core.queue import next_index, prev_index
 
 from sakukelly.ui.settings_dialog import SettingsDialog
 from sakukelly.ui.design_system import RECHORD, M3, rechord_qss, material_you_qss
+from sakukelly.dsp.volume import (
+    DEFAULT_OUTPUT_VOLUME,
+    migrate_audio_preferences,
+    output_volume,
+    replaygain_multiplier,
+)
 
 
 class _TranslationBridge(QObject):
@@ -82,7 +88,8 @@ class Win(QMainWindow):
         self.load_settings()
         self.dsp=DSPBackend()
         self.setWindowTitle(APP_NAME); self.setWindowIcon(QIcon(APP_ICON)); self.resize(1450,880); self.setMinimumSize(900,560)
-        self.au=QAudioOutput(); self.au.setVolume(.78); self.base_volume=.78; self.p=QMediaPlayer(); self.p.setAudioOutput(self.au)
+        self.base_volume=DEFAULT_OUTPUT_VOLUME
+        self.au=QAudioOutput(); self.au.setVolume(self.base_volume); self.p=QMediaPlayer(); self.p.setAudioOutput(self.au)
         self._gain_mult=1.0; self._gain_mult2=1.0
         # Reproductor de sombra: solo se usa para solapar audio durante un crossfade real.
         self.au2=QAudioOutput(); self.au2.setVolume(0.0); self.p2=QMediaPlayer(); self.p2.setAudioOutput(self.au2)
@@ -286,7 +293,13 @@ class Win(QMainWindow):
 
     def load_settings(self):
         try:
-            data=json.loads(SETTINGS_FILE.read_text())
+            raw=json.loads(SETTINGS_FILE.read_text())
+            data=migrate_audio_preferences(raw)
+            try:
+                stored_audio_version=int(raw.get("audio_preferences_version",0))
+            except (TypeError,ValueError):
+                stored_audio_version=0
+            self._audio_preferences_migrated=stored_audio_version<1
             self.theme=data.get("theme","rechord")
             self.bg_blur=int(data.get("bg_blur",75))
             self.ui_opacity=float(data.get("ui_opacity",0.88))
@@ -294,7 +307,7 @@ class Win(QMainWindow):
             self.player_skin=str(data.get("player_skin","vinyl"))
             self.vinyl_finish=str(data.get("vinyl_finish","artwork"))
             self.eq_values=data.get("eq",[0,0,0,0,0,0,0,0]); self.wallpaper=data.get("wallpaper",""); self.crossfade=data.get("crossfade",True); self.crossfade_ms=int(data.get("crossfade_ms",4000)); self.gapless=data.get("gapless",False)
-            self.replaygain=data.get("replaygain",False)
+            self.replaygain=bool(data.get("replaygain",True))
             self.skip_silence=bool(data.get("skip_silence",False))
             self.playback_tempo=float(data.get("playback_tempo",1.0))
             self.translate_lyrics=bool(data.get("translate_lyrics",False))
@@ -306,9 +319,10 @@ class Win(QMainWindow):
             self.lb_token=data.get("listenbrainz_token",""); self.lb_enabled=data.get("listenbrainz_enabled",False)
             self.lastfm_key=data.get("lastfm_api_key",""); self.lastfm_secret=data.get("lastfm_api_secret",""); self.lastfm_session=data.get("lastfm_session_key",""); self.lastfm_enabled=data.get("lastfm_enabled",False)
         except Exception:
+            self._audio_preferences_migrated=True
             self.theme="rechord"; self.bg_blur=75; self.ui_opacity=0.88; self.bg_contrast=0.80; self.player_skin="vinyl"; self.vinyl_finish="artwork"
             self.eq_values=[0,0,0,0,0,0,0,0]; self.wallpaper=""; self.crossfade=True; self.crossfade_ms=4000; self.gapless=False
-            self.replaygain=False; self.skip_silence=False; self.playback_tempo=1.0; self.translate_lyrics=False; self.lyrics_target_lang="es"; self.mpris_enabled=True; self.tray_enabled=False
+            self.replaygain=True; self.skip_silence=False; self.playback_tempo=1.0; self.translate_lyrics=False; self.lyrics_target_lang="es"; self.mpris_enabled=True; self.tray_enabled=False
             self.lb_token="";self.lb_enabled=False;self.lastfm_key="";self.lastfm_secret="";self.lastfm_session="";self.lastfm_enabled=False
 
     def set_playback_tempo(self, rate):
@@ -324,10 +338,10 @@ class Win(QMainWindow):
         try:
             old={}
             if SETTINGS_FILE.exists():
-                try:old=json.loads(SETTINGS_FILE.read_text())
+                try:old=migrate_audio_preferences(json.loads(SETTINGS_FILE.read_text()))
                 except Exception:old={}
             old.update({"theme":self.theme,"bg_blur":getattr(self,"bg_blur",75),"ui_opacity":getattr(self,"ui_opacity",0.88),"bg_contrast":getattr(self,"bg_contrast",0.80),"player_skin":getattr(self,"player_skin","vinyl"),"vinyl_finish":getattr(self,"vinyl_finish","artwork"),"eq":self.eq_values,"wallpaper":self.wallpaper,"crossfade":self.crossfade,"crossfade_ms":self.crossfade_ms,"gapless":self.gapless,
-                "replaygain":self.replaygain,"skip_silence":self.skip_silence_processor.enabled,"playback_tempo":self.tempo_pitch_processor.tempo,
+                "replaygain":self.replaygain,"audio_preferences_version":1,"skip_silence":self.skip_silence_processor.enabled,"playback_tempo":self.tempo_pitch_processor.tempo,
                 "translate_lyrics":getattr(self,"translate_lyrics",False),"lyrics_target_lang":getattr(self,"lyrics_target_lang","es"),
                 "mpris_enabled":self.mpris_enabled,"tray_enabled":self.tray_enabled,
                 "listenbrainz_token":self.lb_token,"listenbrainz_enabled":self.lb_enabled,
@@ -1686,7 +1700,7 @@ class Win(QMainWindow):
             self.statusBar().showMessage("No hay canciones para reproducir. Añade música o selecciona una canción.", 3000)
 
     def set_volume(self,x):
-        self.base_volume=max(0.0,min(1.0,float(x)/100.0))
+        self.base_volume=output_volume(float(x)/100.0)
         self._apply_output_volume()
         if hasattr(self,"volLabel") and not self.au.isMuted():
             self.volLabel.setText(f"{int(round(self.base_volume*100))}%")
@@ -1720,8 +1734,8 @@ class Win(QMainWindow):
     def _fade_step(self):
         elapsed=int(time.time()*1000)-self.fadeStart; dur=max(60,getattr(self,"_active_fade_ms",None) or self.crossfade_ms)
         ratio=min(1.0,elapsed/dur)
-        self.au.setVolume(max(0.0,min(1.0,self.base_volume*getattr(self,"_gain_mult",1.0)*(1.0-ratio))))
-        if self._pending_next:self.au2.setVolume(max(0.0,min(1.0,self.base_volume*getattr(self,"_gain_mult2",1.0)*ratio)))
+        self.au.setVolume(output_volume(self.base_volume,getattr(self,"_gain_mult",1.0)*(1.0-ratio)))
+        if self._pending_next:self.au2.setVolume(output_volume(self.base_volume,getattr(self,"_gain_mult2",1.0)*ratio))
         if ratio>=1.0:
             self.fadeTimer.stop(); self.crossfade_started=False; self._apply_output_volume()
             if self._pending_next:self._complete_crossfade()
@@ -2489,12 +2503,10 @@ class Win(QMainWindow):
         pista es de streaming, o todavía no se ha analizado."""
         if not getattr(self,"replaygain",False) or not path:return 1.0
         lufs=self.d.get_loudness(path)
-        if lufs is None:return 1.0
-        gain_db=REPLAYGAIN_TARGET_LUFS-lufs
-        return max(0.15,min(3.0,10**(gain_db/20)))
+        return replaygain_multiplier(lufs,REPLAYGAIN_TARGET_LUFS)
 
     def _apply_output_volume(self):
-        self.au.setVolume(max(0.0,min(1.0,self.base_volume*getattr(self,"_gain_mult",1.0))))
+        self.au.setVolume(output_volume(self.base_volume,getattr(self,"_gain_mult",1.0)))
         if hasattr(self,"volLabel") and not self.au.isMuted():
             self.volLabel.setText(f"{int(round(self.base_volume*100))}%")
 
@@ -2663,7 +2675,7 @@ class Win(QMainWindow):
             return
         path=self._loudness_queue.pop(0)
         proc=QProcess(self); proc.setProgram(FFMPEG)
-        proc.setArguments(["-hide_banner","-i",path,"-af","loudnorm=print_format=json","-f","null","-"])
+        proc.setArguments(["-hide_banner","-i",path,"-af","loudnorm=I=-14:TP=-1:LRA=11:print_format=json","-f","null","-"])
         proc.finished.connect(lambda code,status,pa=path:self._on_loudness_finished(pa))
         self._loudness_proc=proc
         try:proc.start()
@@ -2677,6 +2689,10 @@ class Win(QMainWindow):
                 data=json.loads(m.group(0)); lufs=float(data.get("input_i","0"))
                 if -70<lufs<0:self.d.set_loudness(path,lufs)
         except Exception:pass
+        current_path=self.local_current.get("path") if self.local_current else None
+        if current_path==path:
+            self._gain_mult=self._gain_for_path(path)
+            self._apply_output_volume()
         self._loudness_done+=1
         if self._loudness_done%3==0 or self._loudness_done==self._loudness_total:
             self.statusBar().showMessage(f"Analizando volumen: {self._loudness_done}/{self._loudness_total}",2000)
@@ -2961,6 +2977,7 @@ class Win(QMainWindow):
     def save_session(self):
         try:
             data=json.loads(SETTINGS_FILE.read_text()) if SETTINGS_FILE.exists() else {}
+            data["audio_preferences_version"]=1
             current=None
             if self.stream_current:current={"kind":"stream","id":self.stream_current.get("id")}
             elif self.local_current:current={"kind":"local","path":self.local_current.get("path")}
@@ -2969,14 +2986,14 @@ class Win(QMainWindow):
         except Exception:pass
 
     def restore_session(self):
-        try:data=json.loads(SETTINGS_FILE.read_text()).get("session",{})
+        try:data=migrate_audio_preferences(json.loads(SETTINGS_FILE.read_text())).get("session",{})
         except Exception:return
         q=[]
         for e in data.get("queue",[]):
             if isinstance(e,list) and len(e)>=2:q.append(tuple(e))
             else:q.append(e)
         self.queue=q
-        self.base_volume=float(data.get("volume",self.base_volume));self._apply_output_volume()
+        self.base_volume=output_volume(data.get("volume",self.base_volume));self._apply_output_volume()
         cur=data.get("current") or {};pos=int(data.get("position",0))
         if cur.get("kind")=="local" and Path(cur.get("path","")).exists():
             r=next((x for x in self.d.songs() if x[0]==cur["path"]),None)
